@@ -121,6 +121,21 @@ fn resolve(app: &AppHandle, program: &str) -> Option<String> {
         .status()
         .is_ok_and(|status| status.success())
     {
+        #[cfg(windows)]
+        if let Ok(output) = base_command("where.exe")
+            .arg(executable_name(program))
+            .output()
+        {
+            if output.status.success() {
+                if let Some(path) = String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .find(|path| Path::new(path).is_file())
+                {
+                    return Some(path.to_string());
+                }
+            }
+        }
         return Some(program.to_string());
     }
 
@@ -368,6 +383,15 @@ fn emit_line(app: &AppHandle, raw: &str) {
     let _ = app.emit("progress", Progress::line(line));
 }
 
+fn remember_download_error(slot: &Arc<Mutex<Option<String>>>, raw: &str) {
+    let line = raw.trim();
+    if line.starts_with("ERROR:") {
+        if let Ok(mut error) = slot.lock() {
+            *error = Some(line.trim_start_matches("ERROR:").trim().to_string());
+        }
+    }
+}
+
 fn inspect_url_sync(app: &AppHandle, url: &str) -> Result<MediaInfo, String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "Paste a valid YouTube link.")?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
@@ -574,21 +598,26 @@ fn start_download(
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let download_error = Arc::new(Mutex::new(None::<String>));
     state.cancelled.store(false, Ordering::SeqCst);
     *state.child.lock().map_err(|_| "The downloader is busy.")? = Some(child);
 
     let stdout_thread = stdout.map(|output| {
         let app = app.clone();
+        let download_error = download_error.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
+                remember_download_error(&download_error, &line);
                 emit_line(&app, &line);
             }
         })
     });
     let stderr_thread = stderr.map(|output| {
         let app = app.clone();
+        let download_error = download_error.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
+                remember_download_error(&download_error, &line);
                 emit_line(&app, &line);
             }
         })
@@ -635,12 +664,14 @@ fn start_download(
                 "Stopped. Completed files were kept.".to_string(),
             ),
             Ok(status) if status.success() => ("done", "Your download is ready.".to_string()),
-            Ok(status) => (
-                "error",
-                format!(
-                    "Download failed with status {status}. If the details show HTTP 403, update the download engine and try again."
-                ),
-            ),
+            Ok(status) => {
+                let detail = download_error
+                    .lock()
+                    .ok()
+                    .and_then(|error| error.clone())
+                    .unwrap_or_else(|| format!("The download engine stopped with {status}."));
+                ("error", format!("Download failed: {detail}"))
+            }
             Err(error) => ("error", format!("yt-dlp failed: {error}")),
         };
         let _ = app.emit(

@@ -4,6 +4,7 @@ import Image from "next/image";
 import {
   ArrowRight,
   Check,
+  Clapperboard,
   Clipboard,
   Clock3,
   Download,
@@ -18,7 +19,6 @@ import {
 import { ForestNav } from "@/src/components/forest-nav";
 import { DownloadSelector } from "@/src/components/download-selector";
 import { QueuePanel } from "@/src/components/queue-panel";
-import { RecentDownloads } from "@/src/components/recent-downloads";
 import { StartupScreen } from "@/src/components/startup-screen";
 import { useDownloader } from "@/src/hooks/use-downloader";
 
@@ -37,14 +37,7 @@ export default function Home() {
   if (app.initializing) return <StartupScreen />;
 
   const queueProps = {
-    media: app.media ?? {
-      title: "Morning Forest — A Calm Journey",
-      channel: "Quiet Earth Studio",
-      duration: 1484,
-      thumbnail: "/assets/forest-walk-thumbnail.png",
-      isPlaylist: false,
-      availableHeights: [1080, 720],
-    },
+    media: app.media,
     kind: app.kind,
     detail: app.selectedOption.label,
     percent: app.percent,
@@ -111,13 +104,19 @@ export default function Home() {
                   <div className="linked-content reveal-step">
                     <article className="glass-panel media-preview">
                       <div className="media-image">
-                        <Image
-                          src={app.media.thumbnail || "/assets/forest-walk-thumbnail.png"}
-                          width={224}
-                          height={126}
-                          alt="Video thumbnail"
-                          unoptimized
-                        />
+                        {app.media.thumbnail ? (
+                          <Image
+                            src={app.media.thumbnail}
+                            width={224}
+                            height={126}
+                            alt="Video thumbnail"
+                            unoptimized
+                          />
+                        ) : (
+                          <span className="media-image-empty">
+                            <Clapperboard size={28} />
+                          </span>
+                        )}
                         <span className="badge duration-badge">
                           <Clock3 size={12} />
                           {durationLabel(app.media.duration)}
@@ -132,14 +131,14 @@ export default function Home() {
                             <Check size={12} />
                             YouTube
                           </span>
-                          <button
+                          {/*<button
                             className="btn btn-ghost btn-sm"
                             type="button"
                             onClick={() => app.setUrl("")}
                           >
                             <RefreshCcw size={14} />
                             Change link
-                          </button>
+                          </button>*/}
                         </div>
                       </div>
                     </article>
@@ -214,18 +213,16 @@ export default function Home() {
               <div className="side-column">
                 <QueuePanel {...queueProps} />
               </div>
-              <RecentDownloads />
             </>
           ) : app.activeView === "downloads" ? (
             <section className="utility-page">
               <header>
                 <span className="eyebrow">Your library</span>
                 <h1>Downloads</h1>
-                <p>Active work and recently saved files, all in one quiet place.</p>
+                <p>Active downloads and completed work appear here.</p>
               </header>
-              <div className="utility-two-col">
+              <div className="downloads-queue-view">
                 <QueuePanel {...queueProps} />
-                <RecentDownloads />
               </div>
             </section>
           ) : app.activeView === "playlists" ? (

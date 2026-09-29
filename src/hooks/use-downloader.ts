@@ -5,17 +5,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AUDIO_FORMATS, AUDIO_QUALITIES, EMPTY_TOOLS, VIDEO_QUALITIES } from "@/src/lib/constants";
-import { AudioFormat, AudioQuality, DownloadKind, MediaInfo, Progress, Status, Tools, VideoQuality, View } from "@/src/lib/types";
+import { AudioFormat, AudioQuality, DownloadKind, MediaInfo, PlaylistMode, PlaylistRecord, Progress, Status, Tools, VideoQuality, View } from "@/src/lib/types";
 import { youtubeLink } from "@/src/lib/youtube";
-
-const DEMO_MEDIA: MediaInfo = {
-  title: "Morning Forest — A Calm Journey",
-  channel: "Quiet Earth Studio",
-  duration: 1484,
-  thumbnail: "/assets/forest-walk-thumbnail.png",
-  isPlaylist: false,
-  availableHeights: [1080, 720, 480, 360, 240],
-};
 
 export function useDownloader() {
   const [initializing, setInitializing] = useState(true);
@@ -25,6 +16,7 @@ export function useDownloader() {
   const [media, setMedia] = useState<MediaInfo | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const [kind, setKind] = useState<DownloadKind>("video");
+  const [playlistMode, setPlaylistMode] = useState<PlaylistMode>("video");
   const [videoQuality, setVideoQuality] = useState<VideoQuality>("best");
   const [audioFormat, setAudioFormat] = useState<AudioFormat>("mp3");
   const [audioQuality, setAudioQuality] = useState<AudioQuality>("best");
@@ -38,9 +30,10 @@ export function useDownloader() {
   const [settingUp, setSettingUp] = useState(false);
   const [setupText, setSetupText] = useState("");
   const [error, setError] = useState("");
+  const [playlists, setPlaylists] = useState<PlaylistRecord[]>([]);
   const logRef = useRef<HTMLDivElement>(null);
-  const demoTimer = useRef<number | null>(null);
   const inspectSequence = useRef(0);
+  const pendingPlaylist = useRef<PlaylistRecord | null>(null);
   const running = status === "running" || status === "paused";
 
   useEffect(() => {
@@ -49,8 +42,6 @@ export function useDownloader() {
     let active = true;
     const minimumScene = new Promise<void>((resolve) => window.setTimeout(resolve, 500));
     if (!inDesktop) {
-      setFolder("Downloads / Forest");
-      setUrlState("https://youtu.be/forest-preview");
       minimumScene.then(() => active && setInitializing(false));
       return () => { active = false; };
     }
@@ -68,6 +59,15 @@ export function useDownloader() {
   }, []);
 
   useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("ytgrab-playlists");
+      if (saved) setPlaylists(JSON.parse(saved) as PlaylistRecord[]);
+    } catch {
+      setPlaylists([]);
+    }
+  }, []);
+
+  useEffect(() => {
     if (!desktop) return;
     const progressStop = listen<Progress>("progress", ({ payload }) => {
       if (payload.kind === "percent") {
@@ -80,9 +80,21 @@ export function useDownloader() {
         setPercent(0);
         return;
       }
-      if (payload.kind === "done") { setStatus("success"); setPercent(100); }
+      if (payload.kind === "done") {
+        setStatus("success");
+        setPercent(100);
+        if (pendingPlaylist.current) {
+          const completed = pendingPlaylist.current;
+          pendingPlaylist.current = null;
+          setPlaylists((previous) => {
+            const next = [completed, ...previous.filter((item) => item.path !== completed.path)];
+            window.localStorage.setItem("ytgrab-playlists", JSON.stringify(next));
+            return next;
+          });
+        }
+      }
       else if (payload.kind === "cancelled") setStatus("cancelled");
-      else if (payload.kind === "error") { setStatus("error"); setError(payload.text); }
+      else if (payload.kind === "error") { pendingPlaylist.current = null; setStatus("error"); setError(payload.text); }
       setLog((previous) => [...previous.slice(-250), payload.text]);
     });
     const setupStop = listen<{ text: string }>("setup-progress", ({ payload }) => setSetupText(payload.text));
@@ -98,12 +110,17 @@ export function useDownloader() {
       setInspecting(false);
       return;
     }
+    if (!desktop) {
+      setMedia(null);
+      setInspecting(false);
+      return;
+    }
     const sequence = ++inspectSequence.current;
     setInspecting(true);
     setError("");
     const timer = window.setTimeout(async () => {
       try {
-        const result = desktop ? await invoke<MediaInfo>("inspect_url", { url }) : DEMO_MEDIA;
+        const result = await invoke<MediaInfo>("inspect_url", { url });
         if (sequence === inspectSequence.current) {
           setMedia(result);
           setKind(result.isPlaylist ? "playlist" : "video");
@@ -116,12 +133,11 @@ export function useDownloader() {
       } finally {
         if (sequence === inspectSequence.current) setInspecting(false);
       }
-    }, desktop ? 350 : 520);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, [url, desktop]);
 
   useEffect(() => { logRef.current?.scrollTo({ top: logRef.current.scrollHeight, behavior: "smooth" }); }, [log]);
-  useEffect(() => () => { if (demoTimer.current) window.clearInterval(demoTimer.current); }, []);
 
   const selectedOption = useMemo(() => {
     if (kind === "audio") {
@@ -129,10 +145,18 @@ export function useDownloader() {
       const quality = AUDIO_QUALITIES.find((item) => item.id === audioQuality)!;
       return { label: `${format.title} · ${quality.label}`, size: audioFormat === "wav" ? "~122 MB" : "~18 MB" };
     }
-    if (kind === "playlist") return { label: "Best available · MP4", size: "Calculated at start" };
+    if (kind === "playlist" && playlistMode === "audio") {
+      const format = AUDIO_FORMATS.find((item) => item.id === audioFormat)!;
+      const quality = AUDIO_QUALITIES.find((item) => item.id === audioQuality)!;
+      return { label: `${format.title} · ${quality.label}`, size: "Calculated at start" };
+    }
+    if (kind === "playlist") {
+      const quality = VIDEO_QUALITIES.find((item) => item.id === videoQuality)!;
+      return { label: `${quality.label} · MP4`, size: "Calculated at start" };
+    }
     const quality = VIDEO_QUALITIES.find((item) => item.id === videoQuality)!;
     return { label: quality.label, size: quality.size };
-  }, [kind, videoQuality, audioFormat, audioQuality]);
+  }, [kind, playlistMode, videoQuality, audioFormat, audioQuality]);
 
   function setUrl(value: string) {
     setUrlState(value.trimStart());
@@ -171,20 +195,6 @@ export function useDownloader() {
     finally { setSettingUp(false); }
   }
 
-  function runBrowserPreview() {
-    let nextPercent = 4;
-    demoTimer.current = window.setInterval(() => {
-      nextPercent = Math.min(nextPercent + Math.round(Math.random() * 8 + 3), 100);
-      setPercent(nextPercent);
-      setCurrent(nextPercent < 35 ? "Preparing media streams" : nextPercent < 82 ? "Saving to your Forest folder" : "Finishing download");
-      if (nextPercent >= 100 && demoTimer.current) {
-        window.clearInterval(demoTimer.current);
-        demoTimer.current = null;
-        setStatus("success");
-      }
-    }, 620);
-  }
-
   async function start(event?: FormEvent) {
     event?.preventDefault();
     setError("");
@@ -196,7 +206,11 @@ export function useDownloader() {
     setCounter(null);
     setCurrent("Preparing media streams");
     setLog([]);
-    if (!desktop) { runBrowserPreview(); return; }
+    if (!desktop) {
+      setStatus("idle");
+      setError("Downloads are available in the desktop app.");
+      return;
+    }
     const mode = kind === "audio" ? "audio" : "video";
     const quality = kind === "audio" ? audioQuality : kind === "playlist" ? "best" : videoQuality;
     try {
@@ -205,19 +219,10 @@ export function useDownloader() {
   }
 
   function togglePause() {
-    if (desktop) return;
-    if (status === "paused") {
-      setStatus("running");
-      runBrowserPreview();
-    } else if (status === "running") {
-      if (demoTimer.current) window.clearInterval(demoTimer.current);
-      demoTimer.current = null;
-      setStatus("paused");
-    }
+    return;
   }
 
   async function stop() {
-    if (demoTimer.current) { window.clearInterval(demoTimer.current); demoTimer.current = null; }
     if (desktop) await invoke("cancel_download").catch(() => {});
     setStatus("cancelled");
   }

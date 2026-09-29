@@ -188,18 +188,6 @@ export function DownloadSelector({
           </div>
         </section>
       )}
-      {kind === "playlist" && (
-        <section className="playlist-note reveal-step">
-          <ListVideo size={19} />
-          <span>
-            <strong>The complete playlist will be saved.</strong>
-            <small>
-              Forest Download keeps the original order and chooses the best compatible video
-              quality.
-            </small>
-          </span>
-        </section>
-      )}
     </div>
   );
 }
