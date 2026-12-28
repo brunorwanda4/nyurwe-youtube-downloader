@@ -19,6 +19,7 @@ import {
 import { ForestNav } from "@/src/components/forest-nav";
 import { DownloadSelector } from "@/src/components/download-selector";
 import { QueuePanel } from "@/src/components/queue-panel";
+import { PlaylistLibrary } from "@/src/components/playlist-library";
 import { StartupScreen } from "@/src/components/startup-screen";
 import { useDownloader } from "@/src/hooks/use-downloader";
 
@@ -37,16 +38,10 @@ export default function Home() {
   if (app.initializing) return <StartupScreen />;
 
   const queueProps = {
-    media: app.media,
-    kind: app.kind,
-    detail: app.selectedOption.label,
-    percent: app.percent,
-    status: app.status,
-    current: app.current,
+    jobs: app.jobs,
     desktop: app.desktop,
-    folder: app.folder,
-    onPause: app.togglePause,
-    onCancel: app.stop,
+    onCancel: app.cancelJob,
+    onRemove: app.removeJob,
     setupNeeded: app.missingTools,
     onSetup: app.setupTools,
     settingUp: app.settingUp,
@@ -74,15 +69,9 @@ export default function Home() {
                       placeholder="Paste a YouTube link"
                       value={app.url}
                       onChange={(event) => app.setUrl(event.target.value)}
-                      disabled={app.running}
                       aria-label="YouTube link"
                     />
-                    <button
-                      className="btn paste-button"
-                      type="button"
-                      onClick={app.pasteUrl}
-                      disabled={app.running}
-                    >
+                    <button className="btn paste-button" type="button" onClick={app.pasteUrl}>
                       <Clipboard size={17} />
                       Paste
                     </button>
@@ -147,6 +136,8 @@ export default function Home() {
                       <DownloadSelector
                         kind={app.kind}
                         onKindChange={app.setKind}
+                        playlistMode={app.playlistMode}
+                        onPlaylistModeChange={app.setPlaylistMode}
                         videoQuality={app.videoQuality}
                         onVideoQualityChange={app.setVideoQuality}
                         audioFormat={app.audioFormat}
@@ -157,7 +148,7 @@ export default function Home() {
                       />
                       <section className="download-summary">
                         <div className="summary-heading">
-                          <span className="step-number">3</span>
+                          <span className="step-number">{app.kind === "playlist" ? "4" : "3"}</span>
                           <div>
                             <h2>Ready when you are</h2>
                           </div>
@@ -230,20 +221,14 @@ export default function Home() {
               <header>
                 <span className="eyebrow">Collections</span>
                 <h1>Playlists</h1>
-                <p>Paste a playlist on Home and Forest Download will keep its order intact.</p>
+                <p>Each downloaded playlist stays organized in its own folder.</p>
               </header>
-              <div className="glass-panel utility-empty">
-                <FolderOpen size={28} />
-                <h2>No saved playlists yet</h2>
-                <p>Your playlist downloads will appear here.</p>
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  onClick={() => app.setActiveView("home")}
-                >
-                  Start with a link
-                </button>
-              </div>
+              <PlaylistLibrary
+                playlists={app.playlists}
+                desktop={app.desktop}
+                onDelete={app.deletePlaylist}
+                onStart={() => app.setActiveView("home")}
+              />
             </section>
           ) : (
             <section className="utility-page">

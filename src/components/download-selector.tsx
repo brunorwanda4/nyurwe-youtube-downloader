@@ -7,7 +7,13 @@ import {
   DOWNLOAD_TYPES,
   VIDEO_QUALITIES,
 } from "@/src/lib/constants";
-import { AudioFormat, AudioQuality, DownloadKind, VideoQuality } from "@/src/lib/types";
+import {
+  AudioFormat,
+  AudioQuality,
+  DownloadKind,
+  PlaylistMode,
+  VideoQuality,
+} from "@/src/lib/types";
 
 const typeIcons = { video: Video, audio: Music2, playlist: ListVideo };
 
@@ -84,6 +90,8 @@ export function QualityOption({
 export function DownloadSelector({
   kind,
   onKindChange,
+  playlistMode,
+  onPlaylistModeChange,
   videoQuality,
   onVideoQualityChange,
   audioFormat,
@@ -94,6 +102,8 @@ export function DownloadSelector({
 }: {
   kind: DownloadKind;
   onKindChange: (value: DownloadKind) => void;
+  playlistMode: PlaylistMode;
+  onPlaylistModeChange: (value: PlaylistMode) => void;
   videoQuality: VideoQuality;
   onVideoQualityChange: (value: VideoQuality) => void;
   audioFormat: AudioFormat;
@@ -122,10 +132,36 @@ export function DownloadSelector({
           ))}
         </div>
       </section>
-      {kind === "video" && (
+      {kind === "playlist" && (
         <section className="selection-step reveal-step">
           <div className="step-heading">
             <span>2</span>
+            <div>
+              <h2>Choose playlist format</h2>
+            </div>
+          </div>
+          <div className="playlist-mode-grid">
+            <button
+              className={`btn ${playlistMode === "video" ? "is-selected" : "btn-ghost"}`}
+              type="button"
+              onClick={() => onPlaylistModeChange("video")}
+            >
+              <Video size={17} /> Video playlist
+            </button>
+            <button
+              className={`btn ${playlistMode === "audio" ? "is-selected" : "btn-ghost"}`}
+              type="button"
+              onClick={() => onPlaylistModeChange("audio")}
+            >
+              <Music2 size={17} /> Audio playlist
+            </button>
+          </div>
+        </section>
+      )}
+      {(kind === "video" || (kind === "playlist" && playlistMode === "video")) && (
+        <section className="selection-step reveal-step">
+          <div className="step-heading">
+            <span>{kind === "playlist" ? "3" : "2"}</span>
             <div>
               <h2>Choose video quality</h2>
             </div>
@@ -133,7 +169,9 @@ export function DownloadSelector({
           <div className="quality-grid">
             {VIDEO_QUALITIES.map((option) => {
               const disabled =
-                option.id !== "best" && !availableHeights.includes(Number(option.id));
+                kind === "video" &&
+                option.id !== "best" &&
+                !availableHeights.includes(Number(option.id));
               return (
                 <QualityOption
                   key={option.id}
@@ -149,10 +187,10 @@ export function DownloadSelector({
           </div>
         </section>
       )}
-      {kind === "audio" && (
+      {(kind === "audio" || (kind === "playlist" && playlistMode === "audio")) && (
         <section className="selection-step reveal-step">
           <div className="step-heading">
-            <span>2</span>
+            <span>{kind === "playlist" ? "3" : "2"}</span>
             <div>
               <h2>Choose audio format</h2>
             </div>
