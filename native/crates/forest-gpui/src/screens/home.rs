@@ -1,4 +1,4 @@
-use forest_core::models::format_duration;
+use forest_core::models::{format_bytes, format_duration, format_views};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window, div, px,
@@ -9,7 +9,8 @@ use crate::common::{
     Alert, AlertDescription, AlertVariant, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant,
     Card, CardContent, CardHeader, CardTitle, Input, InputState,
 };
-use crate::components::icon::AppIcon;
+use crate::components::format_selector::{estimated_selected_bytes, render_format_selector};
+use crate::components::icon::{AppIcon, IconSize, IconTone, app_icon};
 use crate::theme::{FONT_FAMILY, SemanticTheme};
 
 pub fn render_home(
@@ -20,7 +21,7 @@ pub fn render_home(
     cx: &mut Context<ForestRootView>,
 ) -> impl IntoElement {
     let model = &view.model;
-    let is_audio = model.mode == "audio";
+    let save_folder = model.core.settings().download_folder.unwrap_or_default();
 
     div()
         .w_full()
@@ -28,7 +29,7 @@ pub fn render_home(
         .mx_auto()
         .flex()
         .flex_col()
-        .gap(px(20.0))
+        .gap(px(18.0))
         .font_family(FONT_FAMILY)
         // Hero title
         .child(
@@ -36,7 +37,7 @@ pub fn render_home(
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .pt(px(24.0))
+                .pt(px(16.0))
                 .child(
                     div()
                         .text_size(px(30.0))
@@ -96,9 +97,19 @@ pub fn render_home(
                     .child(AlertDescription::new(msg).theme(theme)),
             )
         })
-        // Inspected media preview + format controls + download CTA
+        // Inspected media preview + rich format & extras selector + download CTA
         .when_some(model.media.clone(), |el, media| {
             let playlists = model.playlists.clone();
+            let est_bytes = estimated_selected_bytes(view, &media);
+            let dl_label = if media.is_playlist {
+                format!("Download {} tracks", media.video_count)
+            } else if let Some(b) = est_bytes {
+                format!("Download  ·  {}", format_bytes(b))
+            } else {
+                "Download now".to_string()
+            };
+            let folder_click = save_folder.clone();
+
             el.child(
                 Card::new()
                     .sm()
@@ -113,10 +124,11 @@ pub fn render_home(
                                 .flex()
                                 .flex_col()
                                 .gap(px(14.0))
-                                // Channel & metadata row
+                                // Channel, duration & views row
                                 .child(
                                     div()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
                                         .gap(px(8.0))
                                         .text_size(px(12.0))
@@ -124,6 +136,9 @@ pub fn render_home(
                                         .child(media.channel.clone())
                                         .when(media.duration > 0, |d| {
                                             d.child(format!("· {}", format_duration(media.duration)))
+                                        })
+                                        .when_some(media.view_count, |d, views| {
+                                            d.child(format!("· {}", format_views(views)))
                                         })
                                         .when(media.is_playlist, |d| {
                                             d.child(
@@ -133,43 +148,55 @@ pub fn render_home(
                                             )
                                         }),
                                 )
-                                // Mode selector (Video / Audio)
+                                // Reusable rich format, quality, container & extras selector
+                                .child(render_format_selector(view, &media, theme, cx))
+                                // Save location bar
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.0))
+                                        .justify_between()
+                                        .gap(px(10.0))
+                                        .pt(px(8.0))
+                                        .border_t_1()
+                                        .border_color(theme.border_subtle)
                                         .child(
-                                            Button::new("mode-video")
-                                                .label("Video · MP4")
-                                                .variant(if !is_audio {
-                                                    ButtonVariant::Default
-                                                } else {
-                                                    ButtonVariant::Secondary
-                                                })
-                                                .size(ButtonSize::Sm)
-                                                .theme(theme)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.model.mode = "video".into();
-                                                    this.model.quality = "best".into();
-                                                    cx.notify();
-                                                })),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .min_w_0()
+                                                .flex_1()
+                                                .child(app_icon(
+                                                    AppIcon::Folder,
+                                                    IconSize::Sm,
+                                                    IconTone::Brand,
+                                                    theme,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .text_color(theme.text_muted)
+                                                        .child("Save to"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(theme.text_primary)
+                                                        .truncate()
+                                                        .child(save_folder),
+                                                ),
                                         )
                                         .child(
-                                            Button::new("mode-audio")
-                                                .label("Audio · MP3")
-                                                .variant(if is_audio {
-                                                    ButtonVariant::Default
-                                                } else {
-                                                    ButtonVariant::Secondary
-                                                })
-                                                .size(ButtonSize::Sm)
+                                            Button::new("open-save-home")
+                                                .label("Open")
+                                                .variant(ButtonVariant::Ghost)
+                                                .size(ButtonSize::Xs)
                                                 .theme(theme)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.model.mode = "audio".into();
-                                                    this.model.quality = "best".into();
-                                                    cx.notify();
-                                                })),
+                                                .on_click(move |_, _, _| {
+                                                    let _ = open::that(&folder_click);
+                                                }),
                                         ),
                                 )
                                 // Download + Assign to playlist actions
@@ -180,29 +207,28 @@ pub fn render_home(
                                         .items_center()
                                         .gap(px(10.0))
                                         .child(
-                                            Button::new("start-dl-btn")
-                                                .label(if media.is_playlist {
-                                                    format!("Download {} tracks", media.video_count)
-                                                } else {
-                                                    "Download now".to_string()
-                                                })
-                                                .variant(ButtonVariant::Default)
-                                                .size(ButtonSize::Default)
-                                                .icon_start(AppIcon::Download)
-                                                .theme(theme)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.start_current_download(cx);
-                                                })),
+                                            div().flex_1().child(
+                                                Button::new("start-dl-btn")
+                                                    .label(dl_label)
+                                                    .variant(ButtonVariant::Default)
+                                                    .size(ButtonSize::Lg)
+                                                    .icon_start(AppIcon::Download)
+                                                    .expanded(true)
+                                                    .theme(theme)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.start_current_download(cx);
+                                                    })),
+                                            ),
                                         )
                                         .child(
                                             Button::new("assign-new-pl")
                                                 .label(if playlists.is_empty() {
-                                                    "Save as new playlist"
+                                                    "Save as playlist"
                                                 } else {
-                                                    "Add to latest playlist"
+                                                    "Add to playlist"
                                                 })
                                                 .variant(ButtonVariant::Secondary)
-                                                .size(ButtonSize::Default)
+                                                .size(ButtonSize::Lg)
                                                 .icon_start(AppIcon::Plus)
                                                 .theme(theme)
                                                 .on_click(cx.listener(|this, _, _, cx| {

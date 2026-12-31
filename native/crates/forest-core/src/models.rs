@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +54,8 @@ pub struct MediaInfo {
     pub is_playlist: bool,
     pub available_heights: Vec<u32>,
     pub video_count: u32,
+    pub view_count: Option<u64>,
+    pub format_sizes: HashMap<String, u64>,
     pub entries: Vec<PlaylistTrack>,
 }
 
@@ -137,8 +140,13 @@ pub struct DownloadRequest {
     pub url: String,
     pub title: String,
     pub mode: String,         // "audio" | "video"
-    pub quality: String,      // "best" | "1080" | "720" | "320" ...
-    pub audio_format: String, // "mp3" | "m4a" | "opus" | "wav"
+    pub quality: String,      // "best" | "2160" | "1440" | "1080" | "720" | "480" | "360" | "240" | "320" ...
+    pub video_format: String, // "mp4" | "mkv" | "webm"
+    pub audio_format: String, // "mp3" | "m4a" | "opus" | "flac" | "wav"
+    pub embed_subtitles: bool,
+    pub embed_thumbnail: bool,
+    pub embed_metadata: bool,
+    pub sponsorblock: bool,
     pub folder: String,
     pub playlist_title: Option<String>,
     pub item_index: Option<u32>,
@@ -221,6 +229,18 @@ pub fn format_speed(bps: f64) -> String {
         return String::new();
     }
     format!("{}/s", format_bytes(bps.round() as u64))
+}
+
+pub fn format_views(views: u64) -> String {
+    if views >= 1_000_000_000 {
+        format!("{:.1}B views", views as f64 / 1_000_000_000.0)
+    } else if views >= 1_000_000 {
+        format!("{:.1}M views", views as f64 / 1_000_000.0)
+    } else if views >= 1_000 {
+        format!("{:.0}K views", views as f64 / 1_000.0)
+    } else {
+        format!("{views} views")
+    }
 }
 
 pub fn format_duration(secs: u64) -> String {

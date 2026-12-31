@@ -405,9 +405,29 @@ pub fn execute_smart_download(
                     "--no-colors".into(),
                     "--continue".into(),
                     "--no-playlist".into(),
-                    "--embed-metadata".into(),
-                    "--embed-thumbnail".into(),
                 ];
+                if req.embed_metadata {
+                    args.push("--embed-metadata".into());
+                    args.push("--embed-chapters".into());
+                }
+                if req.embed_thumbnail {
+                    args.push("--embed-thumbnail".into());
+                }
+                if req.embed_subtitles {
+                    args.extend([
+                        "--write-subs".into(),
+                        "--write-auto-subs".into(),
+                        "--sub-langs".into(),
+                        "en.*".into(),
+                        "--embed-subs".into(),
+                    ]);
+                }
+                if req.sponsorblock {
+                    args.extend([
+                        "--sponsorblock-remove".into(),
+                        "sponsor,intro,outro,selfpromo".into(),
+                    ]);
+                }
                 if let Some(ref deno) = ctx.deno {
                     args.push("--js-runtimes".into());
                     args.push(format!("deno:{deno}"));
@@ -440,15 +460,30 @@ pub fn execute_smart_download(
                         q,
                     ]);
                 } else {
+                    let container = match req.video_format.as_str() {
+                        "mkv" | "webm" => req.video_format.as_str(),
+                        _ => "mp4",
+                    };
                     let sel = if req.quality == "best" {
-                        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best".to_string()
-                    } else {
+                        if container == "mp4" {
+                            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best".to_string()
+                        } else {
+                            "bestvideo+bestaudio/best".to_string()
+                        }
+                    } else if container == "mp4" {
                         format!(
                             "bestvideo[height<={0}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<={0}]+bestaudio/best[height<={0}]",
                             req.quality
                         )
+                    } else {
+                        format!("bestvideo[height<={0}]+bestaudio/best[height<={0}]", req.quality)
                     };
-                    args.extend(["--format".into(), sel, "--merge-output-format".into(), "mp4".into()]);
+                    args.extend([
+                        "--format".into(),
+                        sel,
+                        "--merge-output-format".into(),
+                        container.into(),
+                    ]);
                 }
                 args.push(req.url.clone());
                 cmd.args(&args);

@@ -260,9 +260,25 @@ impl ForestRootView {
         self.model.next_seq += 1;
         let job_id = format!("job-{}-{}", now_ms(), seq);
         let detail = if self.model.mode == "audio" {
-            format!("Audio · {}", self.model.audio_format.to_uppercase())
+            format!(
+                "Audio · {} · {}",
+                self.model.audio_format.to_uppercase(),
+                if self.model.quality == "best" {
+                    "Best".to_string()
+                } else {
+                    format!("{} kbps", self.model.quality)
+                }
+            )
         } else {
-            format!("Video · {}", self.model.quality)
+            format!(
+                "Video · {} · {}",
+                if self.model.quality == "best" {
+                    "Best".to_string()
+                } else {
+                    format!("{}p", self.model.quality)
+                },
+                self.model.video_format.to_uppercase()
+            )
         };
 
         self.model.jobs.insert(
@@ -297,7 +313,12 @@ impl ForestRootView {
             title,
             mode: self.model.mode.clone(),
             quality: self.model.quality.clone(),
+            video_format: self.model.video_format.clone(),
             audio_format: self.model.audio_format.clone(),
+            embed_subtitles: self.model.embed_subtitles,
+            embed_thumbnail: self.model.embed_thumbnail,
+            embed_metadata: self.model.embed_metadata,
+            sponsorblock: self.model.sponsorblock,
             folder,
             playlist_title,
             item_index,

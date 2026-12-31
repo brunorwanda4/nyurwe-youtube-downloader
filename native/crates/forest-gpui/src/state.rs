@@ -46,8 +46,13 @@ pub struct AppModel {
     pub core: ForestCore,
     pub route: AppRoute,
     pub mode: String,         // "video" | "audio"
-    pub quality: String,      // "best" | "1080" | "720" | "320"
-    pub audio_format: String, // "mp3" | "m4a" | "opus"
+    pub quality: String,      // "best" | "2160" | "1440" | "1080" | "720" | "480" | "360" | "240" | "320" ...
+    pub video_format: String, // "mp4" | "mkv" | "webm"
+    pub audio_format: String, // "mp3" | "m4a" | "opus" | "flac" | "wav"
+    pub embed_subtitles: bool,
+    pub embed_thumbnail: bool,
+    pub embed_metadata: bool,
+    pub sponsorblock: bool,
     pub inspecting: bool,
     pub media: Option<MediaInfo>,
     pub notice: Option<(bool, String)>,
@@ -74,7 +79,12 @@ impl AppModel {
             route: AppRoute::Home,
             mode: "video".into(),
             quality: "best".into(),
+            video_format: "mp4".into(),
             audio_format: "mp3".into(),
+            embed_subtitles: false,
+            embed_thumbnail: true,
+            embed_metadata: true,
+            sponsorblock: false,
             inspecting: false,
             media: None,
             notice: None,

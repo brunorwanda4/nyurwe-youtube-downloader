@@ -416,6 +416,14 @@ impl ForestCore {
             1
         };
 
+        let view_count = val.get("view_count").and_then(|v| v.as_u64());
+        let duration_f64 = val.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let (available_heights, format_sizes) = if is_playlist {
+            (vec![240, 360, 480, 720, 1080, 1440, 2160], HashMap::new())
+        } else {
+            extract_video_formats(&val, duration_f64)
+        };
+
         Ok(MediaInfo {
             title,
             channel,
@@ -424,8 +432,10 @@ impl ForestCore {
             duration,
             thumbnail,
             is_playlist,
-            available_heights: vec![360, 480, 720, 1080],
+            available_heights,
             video_count,
+            view_count,
+            format_sizes,
             entries,
         })
     }
@@ -508,4 +518,84 @@ impl ForestCore {
             }
         }
     }
+}
+
+fn format_byte_size(fmt: &serde_json::Value, duration: f64) -> Option<u64> {
+    fmt.get("filesize")
+        .or_else(|| fmt.get("filesize_approx"))
+        .and_then(|v| v.as_f64())
+        .filter(|v| *v > 0.0)
+        .or_else(|| {
+            let tbr = fmt.get("tbr").and_then(|v| v.as_f64()).filter(|v| *v > 0.0)?;
+            (duration > 0.0).then_some(tbr * duration * 125.0)
+        })
+        .map(|v| v.round() as u64)
+}
+
+fn extract_video_formats(val: &serde_json::Value, duration: f64) -> (Vec<u32>, HashMap<String, u64>) {
+    let mut sizes: HashMap<String, u64> = HashMap::new();
+    let Some(formats) = val.get("formats").and_then(|f| f.as_array()) else {
+        return (vec![240, 360, 480, 720, 1080], sizes);
+    };
+
+    let mut best_audio: u64 = 0;
+    let mut found_heights: Vec<u32> = Vec::new();
+    for fmt in formats {
+        if let Some(h) = fmt.get("height").and_then(|v| v.as_u64()) {
+            found_heights.push(h as u32);
+        }
+        let vcodec = fmt.get("vcodec").and_then(|v| v.as_str()).unwrap_or("");
+        let acodec = fmt.get("acodec").and_then(|v| v.as_str()).unwrap_or("");
+        if vcodec == "none" && !acodec.is_empty() && acodec != "none" {
+            if let Some(bytes) = format_byte_size(fmt, duration) {
+                best_audio = best_audio.max(bytes);
+            }
+        }
+    }
+    if best_audio > 0 {
+        sizes.insert("audio".into(), best_audio);
+    }
+
+    let canonical = [240_u32, 360, 480, 720, 1080, 1440, 2160];
+    let available: Vec<u32> = canonical
+        .into_iter()
+        .filter(|h| found_heights.iter().any(|found| *found >= *h))
+        .collect();
+
+    let mut best_overall: u64 = 0;
+    for target in canonical {
+        let mut chosen: Option<u64> = None;
+        for fmt in formats {
+            let Some(h) = fmt.get("height").and_then(|v| v.as_u64()).map(|v| v as u32) else {
+                continue;
+            };
+            if h > target || h < target.saturating_sub(100) {
+                continue;
+            }
+            let Some(bytes) = format_byte_size(fmt, duration) else {
+                continue;
+            };
+            let acodec = fmt.get("acodec").and_then(|v| v.as_str()).unwrap_or("none");
+            let total = if acodec == "none" {
+                bytes.saturating_add(best_audio)
+            } else {
+                bytes
+            };
+            chosen = Some(chosen.map_or(total, |prev| prev.max(total)));
+        }
+        if let Some(total) = chosen {
+            sizes.insert(target.to_string(), total);
+            best_overall = best_overall.max(total);
+        }
+    }
+    if best_overall > 0 {
+        sizes.insert("best".into(), best_overall);
+    }
+
+    let heights = if available.is_empty() {
+        vec![240, 360, 480, 720, 1080]
+    } else {
+        available
+    };
+    (heights, sizes)
 }
