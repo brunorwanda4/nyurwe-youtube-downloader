@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let ico_path = manifest_dir.join("../../../src-tauri/icons/icon.ico");
+    let ico_path = manifest_dir.join("assets/icon.ico");
     println!("cargo:rerun-if-changed={}", ico_path.display());
 
     #[cfg(target_os = "windows")]

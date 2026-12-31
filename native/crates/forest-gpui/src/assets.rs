@@ -15,7 +15,7 @@ impl AppAssets {
 
 const EMBEDDED_ASSETS: &[(&str, &[u8])] = &[(
     AppAssets::LOGO_PATH,
-    include_bytes!("../../../../public/logo.png"),
+    include_bytes!("../assets/logo.png"),
 )];
 
 fn kit_assets() -> &'static gpui_kit::assets::Assets {
