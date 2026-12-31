@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use forest_core::models::{format_bytes, format_duration, format_views};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -7,7 +9,7 @@ use gpui_kit::{
 use crate::app::ForestRootView;
 use crate::common::{
     Alert, AlertDescription, AlertVariant, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant,
-    Card, CardContent, CardHeader, CardTitle, Input, InputState,
+    Card, CardContent, CardTitle, Input, InputState,
 };
 use crate::components::format_selector::{estimated_selected_bytes, render_format_selector};
 use crate::components::icon::{AppIcon, IconSize, IconTone, app_icon};
@@ -115,38 +117,67 @@ pub fn render_home(
                     .sm()
                     .theme(theme)
                     .child(
-                        CardHeader::new()
-                            .child(CardTitle::new(media.title.clone()).theme(theme)),
-                    )
-                    .child(
                         CardContent::new().child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap(px(14.0))
-                                // Channel, duration & views row
+                                // Video thumbnail + title + channel/duration/views header
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_wrap()
                                         .items_center()
-                                        .gap(px(8.0))
-                                        .text_size(px(12.0))
-                                        .text_color(theme.text_muted)
-                                        .child(media.channel.clone())
-                                        .when(media.duration > 0, |d| {
-                                            d.child(format!("· {}", format_duration(media.duration)))
-                                        })
-                                        .when_some(media.view_count, |d, views| {
-                                            d.child(format!("· {}", format_views(views)))
-                                        })
-                                        .when(media.is_playlist, |d| {
+                                        .gap(px(14.0))
+                                        .when_some(media.thumbnail_path.clone(), |d, path| {
                                             d.child(
-                                                Badge::new(format!("{} tracks", media.video_count))
-                                                    .variant(BadgeVariant::Secondary)
-                                                    .theme(theme),
+                                                gpui_kit::img(PathBuf::from(path))
+                                                    .w(px(144.0))
+                                                    .h(px(81.0))
+                                                    .rounded(px(10.0))
+                                                    .flex_shrink_0(),
                                             )
-                                        }),
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(6.0))
+                                                .child(CardTitle::new(media.title.clone()).theme(theme))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .gap(px(8.0))
+                                                        .text_size(px(12.0))
+                                                        .text_color(theme.text_muted)
+                                                        .child(media.channel.clone())
+                                                        .when(media.duration > 0, |d| {
+                                                            d.child(format!(
+                                                                "· {}",
+                                                                format_duration(media.duration)
+                                                            ))
+                                                        })
+                                                        .when_some(media.view_count, |d, views| {
+                                                            d.child(format!(
+                                                                "· {}",
+                                                                format_views(views)
+                                                            ))
+                                                        })
+                                                        .when(media.is_playlist, |d| {
+                                                            d.child(
+                                                                Badge::new(format!(
+                                                                    "{} tracks",
+                                                                    media.video_count
+                                                                ))
+                                                                .variant(BadgeVariant::Secondary)
+                                                                .theme(theme),
+                                                            )
+                                                        }),
+                                                ),
+                                        ),
                                 )
                                 // Reusable rich format, quality, container & extras selector
                                 .child(render_format_selector(view, &media, theme, cx))

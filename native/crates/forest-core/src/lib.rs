@@ -408,8 +408,16 @@ impl ForestCore {
         let thumbnail = val
             .get("thumbnail")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| {
+                if !video_id.is_empty() {
+                    format!("https://i.ytimg.com/vi/{video_id}/mqdefault.jpg")
+                } else {
+                    String::new()
+                }
+            });
+        let thumbnail_path = self.cache_thumbnail(&video_id, &thumbnail);
         let video_count = if is_playlist {
             entries.len().max(1) as u32
         } else {
@@ -431,6 +439,7 @@ impl ForestCore {
             video_id,
             duration,
             thumbnail,
+            thumbnail_path,
             is_playlist,
             available_heights,
             video_count,
@@ -517,6 +526,39 @@ impl ForestCore {
                 let _ = child.kill();
             }
         }
+    }
+
+    pub fn cache_thumbnail(&self, video_id: &str, remote_url: &str) -> Option<String> {
+        let safe_id: String = video_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(32)
+            .collect();
+        if safe_id.is_empty() {
+            return None;
+        }
+        let cache_dir = self.data_dir.join("thumb-cache");
+        let _ = fs::create_dir_all(&cache_dir);
+        let dest = cache_dir.join(format!("{safe_id}.jpg"));
+        if dest.is_file() {
+            return Some(dest.to_string_lossy().into_owned());
+        }
+        // Prefer fast medium-res YouTube JPEG thumbnail (~15 KB) over giant webp/maxres.
+        let fetch_url = if !safe_id.is_empty() && (remote_url.contains("ytimg.com") || remote_url.is_empty()) {
+            format!("https://i.ytimg.com/vi/{safe_id}/mqdefault.jpg")
+        } else {
+            remote_url.to_string()
+        };
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(6))
+            .build()
+            .ok()?;
+        let bytes = client.get(&fetch_url).send().ok()?.bytes().ok()?;
+        if bytes.len() < 128 {
+            return None;
+        }
+        fs::write(&dest, &bytes).ok()?;
+        Some(dest.to_string_lossy().into_owned())
     }
 }
 

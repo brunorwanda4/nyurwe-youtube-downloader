@@ -21,6 +21,7 @@ pub struct UiJob {
     pub title: String,
     pub detail: String,
     pub url: String,
+    pub thumbnail_path: Option<String>,
     pub folder: String,
     pub status: JobStatus,
     pub percent: f64,

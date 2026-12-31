@@ -236,13 +236,21 @@ impl ForestRootView {
                 self.queue_single_download(
                     entry.title.clone(),
                     entry.url.clone(),
+                    media.thumbnail_path.clone(),
                     folder.clone(),
                     Some(media.title.clone()),
                     Some((idx + 1) as u32),
                 );
             }
         } else {
-            self.queue_single_download(media.title, media.url, folder, None, None);
+            self.queue_single_download(
+                media.title,
+                media.url,
+                media.thumbnail_path,
+                folder,
+                None,
+                None,
+            );
         }
         self.model.route = AppRoute::Downloads;
         cx.notify();
@@ -252,6 +260,7 @@ impl ForestRootView {
         &mut self,
         title: String,
         url: String,
+        thumbnail_path: Option<String>,
         folder: String,
         playlist_title: Option<String>,
         item_index: Option<u32>,
@@ -289,6 +298,7 @@ impl ForestRootView {
                 title: title.clone(),
                 detail,
                 url: url.clone(),
+                thumbnail_path,
                 folder: folder.clone(),
                 status: JobStatus::Running,
                 percent: 0.0,
@@ -514,6 +524,7 @@ impl ForestRootView {
             self.queue_single_download(
                 track.title.clone(),
                 track.url.clone(),
+                None,
                 folder.clone(),
                 Some(pl.title.clone()),
                 Some((idx + 1) as u32),

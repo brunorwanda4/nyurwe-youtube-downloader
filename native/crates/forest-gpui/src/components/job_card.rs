@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use forest_core::models::{JobStatus, format_bytes, format_duration, format_speed};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -99,6 +101,15 @@ pub fn render_job_card(
                 .items_start()
                 .justify_between()
                 .gap(px(12.0))
+                .when_some(job.thumbnail_path.clone(), |d, path| {
+                    d.child(
+                        gpui_kit::img(PathBuf::from(path))
+                            .w(px(84.0))
+                            .h(px(48.0))
+                            .rounded(px(8.0))
+                            .flex_shrink_0(),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()

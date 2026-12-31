@@ -51,6 +51,7 @@ pub struct MediaInfo {
     pub video_id: String,
     pub duration: u64,
     pub thumbnail: String,
+    pub thumbnail_path: Option<String>,
     pub is_playlist: bool,
     pub available_heights: Vec<u32>,
     pub video_count: u32,
