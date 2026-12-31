@@ -6,11 +6,12 @@ use forest_core::models::{
     DownloadEvent, DownloadRequest, HistoryItem, JobStatus, PlaylistTrack, extract_video_id, now_ms,
 };
 use gpui_kit::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, ScrollHandle, Styled, Window,
+    div, px,
 };
 
-use crate::common::InputState;
+use crate::common::scroll_area::ScrollbarMode;
+use crate::common::{InputState, ScrollArea};
 use crate::components::job_card::JobAction;
 use crate::components::sidebar::{SidebarProps, render_sidebar};
 use crate::screens::{
@@ -23,6 +24,7 @@ use crate::theme::SemanticTheme;
 pub struct ForestRootView {
     pub model: AppModel,
     pub theme: SemanticTheme,
+    pub scroll_handle: ScrollHandle,
     pub url_input: Entity<InputState>,
     pub download_search_input: Entity<InputState>,
     pub new_playlist_input: Entity<InputState>,
@@ -67,6 +69,7 @@ impl ForestRootView {
         Self {
             model: AppModel::new(),
             theme: SemanticTheme::forest_dark(),
+            scroll_handle: ScrollHandle::new(),
             url_input,
             download_search_input,
             new_playlist_input,
@@ -702,14 +705,15 @@ impl Render for ForestRootView {
                 });
             }))
             .child(
-                div()
-                    .id("main-scroll")
+                ScrollArea::new("main-scroll")
+                    .vertical()
+                    .track_scroll(&self.scroll_handle)
+                    .scrollbar_mode(ScrollbarMode::Always)
+                    .theme(&theme)
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_y_scroll()
-                    .p(px(28.0))
-                    .child(content),
+                    .child(div().w_full().p(px(28.0)).child(content)),
             )
     }
 }
