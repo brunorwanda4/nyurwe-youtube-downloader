@@ -14,6 +14,7 @@ license = "MIT"
 forest-core = { path = "crates/forest-core" }
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
 gpui-kit = { version = "=0.11.0", features = ["component"] }
+iconflow = { version = "2.1.0", features = ["pack-bootstrap"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 dirs = "6"

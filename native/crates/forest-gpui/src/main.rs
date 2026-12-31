@@ -8,6 +8,8 @@ mod screens;
 mod state;
 mod theme;
 
+use std::borrow::Cow;
+
 use gpui_kit::{AppContext, TitlebarOptions, WindowOptions, px, size};
 
 use crate::app::ForestRootView;
@@ -17,6 +19,15 @@ fn main() {
     application.run(move |cx| {
         gpui_kit::init(cx);
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
+
+        // Register embedded Bootstrap Icons fonts from `iconflow` into GPUI's text system.
+        let icon_fonts: Vec<Cow<'static, [u8]>> = iconflow::fonts()
+            .iter()
+            .map(|font| Cow::Borrowed(font.bytes))
+            .collect();
+        if let Err(err) = cx.text_system().add_fonts(icon_fonts) {
+            eprintln!("Warning: failed to load iconflow Bootstrap fonts: {err:?}");
+        }
 
         let options = WindowOptions {
             window_min_size: Some(size(px(900.0), px(620.0))),

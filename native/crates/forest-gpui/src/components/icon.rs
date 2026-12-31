@@ -1,9 +1,11 @@
 #![allow(dead_code)]
 
 use gpui_kit::{Hsla, IntoElement, ParentElement, Styled, div, px};
+use iconflow::{IconRef, Pack, Size, Style, try_icon};
 
 use crate::theme::SemanticTheme;
 
+/// Type-safe catalog of Bootstrap Icons backed by `iconflow` (`pack-bootstrap`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppIcon {
     // Required by copied familion common/ components
@@ -35,29 +37,50 @@ impl AppIcon {
         ""
     }
 
-    pub const fn glyph(self) -> &'static str {
+    /// Maps each app icon to its official Bootstrap Icons name in `iconflow`.
+    pub const fn bootstrap_name(self) -> &'static str {
         match self {
-            AppIcon::Check => "✓",
-            AppIcon::Eye => "◉",
-            AppIcon::EyeSlash => "◎",
-            AppIcon::Minus => "−",
-            AppIcon::SyncPending => "◌",
-            AppIcon::Home => "⌂",
-            AppIcon::Download => "↓",
-            AppIcon::History => "↺",
-            AppIcon::Playlist => "♫",
-            AppIcon::Settings => "⚙",
-            AppIcon::Search => "⌕",
-            AppIcon::Folder => "▤",
-            AppIcon::Plus => "+",
-            AppIcon::Trash => "✕",
-            AppIcon::Play => "▶",
-            AppIcon::Pause => "❚❚",
-            AppIcon::Close => "×",
-            AppIcon::Zap => "⚡",
-            AppIcon::Layers => "≡",
-            AppIcon::Refresh => "↻",
+            AppIcon::Check => "check-lg",
+            AppIcon::Eye => "eye",
+            AppIcon::EyeSlash => "eye-slash",
+            AppIcon::Minus => "dash",
+            AppIcon::SyncPending => "arrow-repeat",
+            AppIcon::Home => "house",
+            AppIcon::Download => "download",
+            AppIcon::History => "clock-history",
+            AppIcon::Playlist => "music-note-list",
+            AppIcon::Settings => "gear",
+            AppIcon::Search => "search",
+            AppIcon::Folder => "folder2-open",
+            AppIcon::Plus => "plus-lg",
+            AppIcon::Trash => "trash",
+            AppIcon::Play => "play",
+            AppIcon::Pause => "pause",
+            AppIcon::Close => "x-lg",
+            AppIcon::Zap => "lightning-charge",
+            AppIcon::Layers => "layers",
+            AppIcon::Refresh => "arrow-clockwise",
         }
+    }
+
+    pub const fn bootstrap_style(self) -> Style {
+        match self {
+            AppIcon::Play | AppIcon::Pause | AppIcon::Zap => Style::Filled,
+            _ => Style::Regular,
+        }
+    }
+
+    /// Resolves the `iconflow` font family + Unicode codepoint for this Bootstrap icon.
+    #[inline]
+    pub fn resolve(self) -> Option<IconRef> {
+        try_icon(
+            Pack::Bootstrap,
+            self.bootstrap_name(),
+            self.bootstrap_style(),
+            Size::Regular,
+        )
+        .or_else(|_| try_icon(Pack::Bootstrap, self.bootstrap_name(), Style::Regular, Size::Regular))
+        .ok()
     }
 }
 
@@ -118,6 +141,7 @@ impl IconTone {
     }
 }
 
+/// Renders a crisp GPU-accelerated Bootstrap icon from `iconflow`.
 pub fn app_icon(
     icon: AppIcon,
     size: IconSize,
@@ -125,6 +149,16 @@ pub fn app_icon(
     theme: &SemanticTheme,
 ) -> impl IntoElement {
     let sz = size.px();
+    let (family, glyph) = match icon.resolve() {
+        Some(icon_ref) => (
+            icon_ref.family,
+            char::from_u32(icon_ref.codepoint)
+                .map(|c| c.to_string())
+                .unwrap_or_default(),
+        ),
+        None => ("Bootstrap Regular", String::new()),
+    };
+
     div()
         .w(px(sz))
         .h(px(sz))
@@ -132,8 +166,48 @@ pub fn app_icon(
         .items_center()
         .justify_center()
         .flex_shrink_0()
+        .font_family(family)
         .text_size(px(sz))
         .line_height(px(sz))
         .text_color(tone.resolve(theme))
-        .child(icon.glyph())
+        .child(glyph)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_bootstrap_icons_resolve_in_iconflow() {
+        let all = [
+            AppIcon::Check,
+            AppIcon::Eye,
+            AppIcon::EyeSlash,
+            AppIcon::Minus,
+            AppIcon::SyncPending,
+            AppIcon::Home,
+            AppIcon::Download,
+            AppIcon::History,
+            AppIcon::Playlist,
+            AppIcon::Settings,
+            AppIcon::Search,
+            AppIcon::Folder,
+            AppIcon::Plus,
+            AppIcon::Trash,
+            AppIcon::Play,
+            AppIcon::Pause,
+            AppIcon::Close,
+            AppIcon::Zap,
+            AppIcon::Layers,
+            AppIcon::Refresh,
+        ];
+        for icon in all {
+            assert!(
+                icon.resolve().is_some(),
+                "Bootstrap icon {:?} ({}) failed to resolve in iconflow",
+                icon,
+                icon.bootstrap_name()
+            );
+        }
+    }
 }
