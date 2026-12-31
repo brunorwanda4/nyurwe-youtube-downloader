@@ -29,6 +29,7 @@ pub struct ForestRootView {
     pub scroll_handle: ScrollHandle,
     pub url_input: Entity<InputState>,
     pub download_search_input: Entity<InputState>,
+    pub history_search_input: Entity<InputState>,
     pub new_playlist_input: Entity<InputState>,
     pub add_to_playlist_input: Entity<InputState>,
 }
@@ -41,6 +42,9 @@ impl ForestRootView {
         });
         let download_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search downloads…")
+        });
+        let history_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search history…")
         });
         let new_playlist_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("New playlist name (e.g. Road Trip Mix)…")
@@ -69,13 +73,22 @@ impl ForestRootView {
         .detach();
 
         let mut model = AppModel::new();
-        // Hydrate any already-cached thumbnails for existing history items immediately.
+        // Hydrate per-video thumbnails for existing history items (also repairing any old shared cover).
         let mut missing_history_thumbs: Vec<(String, String)> = Vec::new();
         for item in &mut model.history {
-            if item.thumbnail_path.is_none() && !item.video_id.is_empty() {
+            if item.video_id.is_empty() {
+                continue;
+            }
+            let expected_suffix = format!("{}.jpg", item.video_id);
+            let has_own = item
+                .thumbnail_path
+                .as_deref()
+                .is_some_and(|p| p.ends_with(&expected_suffix));
+            if !has_own {
                 if let Some(cached) = model.core.cached_thumbnail_path(&item.video_id) {
                     item.thumbnail_path = Some(cached);
                 } else {
+                    item.thumbnail_path = None;
                     missing_history_thumbs.push((item.id.clone(), item.video_id.clone()));
                 }
             }
@@ -148,6 +161,7 @@ impl ForestRootView {
             scroll_handle: ScrollHandle::new(),
             url_input,
             download_search_input,
+            history_search_input,
             new_playlist_input,
             add_to_playlist_input,
         }
@@ -894,7 +908,10 @@ impl Render for ForestRootView {
                 let search = self.download_search_input.clone();
                 render_downloads(self, &search, &theme, window, cx).into_any_element()
             }
-            AppRoute::History => render_history(self, &theme, window, cx).into_any_element(),
+            AppRoute::History => {
+                let search = self.history_search_input.clone();
+                render_history(self, &search, &theme, window, cx).into_any_element()
+            }
             AppRoute::Playlists => {
                 let new_in = self.new_playlist_input.clone();
                 let add_in = self.add_to_playlist_input.clone();

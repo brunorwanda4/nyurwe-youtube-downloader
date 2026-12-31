@@ -1,20 +1,41 @@
 use std::path::PathBuf;
 
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{Context, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui_kit::{
+    Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window, div, px,
+};
 
 use crate::app::ForestRootView;
-use crate::common::{Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Empty, EmptyDescription, EmptyTitle};
+use crate::common::{
+    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Empty, EmptyDescription, EmptyTitle,
+    Input, InputState,
+};
 use crate::components::icon::{AppIcon, IconSize, IconTone, app_icon};
 use crate::theme::{FONT_FAMILY, SemanticTheme};
 
 pub fn render_history(
     view: &ForestRootView,
+    search_input: &Entity<InputState>,
     theme: &SemanticTheme,
     _window: &mut Window,
     cx: &mut Context<ForestRootView>,
 ) -> impl IntoElement {
+    let query = search_input.read(cx).value().trim().to_ascii_lowercase();
     let history = &view.model.history;
+    let filtered: Vec<_> = history
+        .iter()
+        .filter(|item| {
+            query.is_empty()
+                || item.title.to_ascii_lowercase().contains(&query)
+                || item.detail.to_ascii_lowercase().contains(&query)
+                || item
+                    .engine
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains(&query)
+        })
+        .collect();
 
     div()
         .w_full()
@@ -24,11 +45,14 @@ pub fn render_history(
         .flex_col()
         .gap(px(16.0))
         .font_family(FONT_FAMILY)
+        // Header row: title + search input + Clear history button
         .child(
             div()
                 .flex()
-                .items_center()
+                .flex_wrap()
+                .items_end()
                 .justify_between()
+                .gap(px(12.0))
                 .child(
                     div()
                         .flex()
@@ -45,31 +69,58 @@ pub fn render_history(
                             div()
                                 .text_size(px(12.5))
                                 .text_color(theme.text_muted)
-                                .child("Recent completed and stopped downloads."),
+                                .child(format!(
+                                    "Recent completed and stopped downloads ({} items).",
+                                    history.len()
+                                )),
                         ),
                 )
-                .when(!history.is_empty(), |el| {
-                    el.child(
-                        Button::new("clear-history-btn")
-                            .label("Clear history")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .icon_start(AppIcon::Trash)
-                            .theme(theme)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.model.core.clear_history();
-                                this.model.history.clear();
-                                cx.notify();
-                            })),
-                    )
-                }),
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w(px(260.0))
+                                .child(Input::new(search_input).search().theme(theme)),
+                        )
+                        .when(!history.is_empty(), |el| {
+                            el.child(
+                                Button::new("clear-history-btn")
+                                    .label("Clear history")
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Sm)
+                                    .icon_start(AppIcon::Trash)
+                                    .theme(theme)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.model.core.clear_history();
+                                        this.model.history.clear();
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                ),
         )
-        .child(if history.is_empty() {
+        .child(if filtered.is_empty() {
             Empty::new()
                 .theme(theme)
-                .child(EmptyTitle::new("No history yet").theme(theme))
                 .child(
-                    EmptyDescription::new("Completed downloads will be logged here.").theme(theme),
+                    EmptyTitle::new(if query.is_empty() {
+                        "No history yet"
+                    } else {
+                        "No matching history"
+                    })
+                    .theme(theme),
+                )
+                .child(
+                    EmptyDescription::new(if query.is_empty() {
+                        "Completed downloads will be logged here."
+                    } else {
+                        "Try a different search term."
+                    })
+                    .theme(theme),
                 )
                 .into_any_element()
         } else {
@@ -77,7 +128,7 @@ pub fn render_history(
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .children(history.iter().enumerate().map(|(idx, item)| {
+                .children(filtered.into_iter().enumerate().map(|(idx, item)| {
                     let folder = item.folder.clone();
                     div()
                         .rounded(px(12.0))
