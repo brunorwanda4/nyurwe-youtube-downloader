@@ -196,6 +196,44 @@ impl ForestRootView {
 
         let sidebar_state = cx.new(|_| SidebarContextState::new(true));
 
+        let weak_self = cx.weak_entity();
+        let key_sub = cx.intercept_keystrokes(move |event, _window, cx| {
+            let ks = &event.keystroke;
+            if !(ks.modifiers.control || ks.modifiers.platform)
+                || ks.modifiers.alt
+                || ks.modifiers.shift
+            {
+                return;
+            }
+            let key = ks.key.to_ascii_lowercase();
+            let target_route = match key.as_str() {
+                "1" => Some(AppRoute::Home),
+                "2" => Some(AppRoute::Downloads),
+                "3" => Some(AppRoute::History),
+                "4" => Some(AppRoute::Playlists),
+                "5" => Some(AppRoute::Settings),
+                _ => None,
+            };
+
+            if key == "b" {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.sidebar_state.update(cx, |s, cx| {
+                        s.open = !s.open;
+                        cx.notify();
+                    });
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            } else if let Some(route) = target_route {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.model.route = route;
+                    this.model.notice = None;
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            }
+        });
+
         Self {
             model,
             theme: SemanticTheme::forest_dark(),
@@ -208,7 +246,7 @@ impl ForestRootView {
             add_to_playlist_input,
             last_inspected_url: String::new(),
             inspect_seq: 0,
-            _subscriptions: vec![url_sub],
+            _subscriptions: vec![url_sub, key_sub],
         }
     }
 

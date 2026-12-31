@@ -28,22 +28,24 @@ pub fn render_sidebar(
     on_select: impl Fn(AppRoute, &ClickEvent, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
     let collapsed = !props.state.read(cx).open;
-    let nav_items: [(AppRoute, &str, AppIcon, Option<usize>); 5] = [
-        (AppRoute::Home, "Home", AppIcon::Home, None),
+    let nav_items: [(AppRoute, &str, &str, AppIcon, Option<usize>); 5] = [
+        (AppRoute::Home, "Home", "^1", AppIcon::Home, None),
         (
             AppRoute::Downloads,
             "Downloads",
+            "^2",
             AppIcon::Download,
             (props.active_downloads > 0).then_some(props.active_downloads),
         ),
-        (AppRoute::History, "History", AppIcon::History, None),
+        (AppRoute::History, "History", "^3", AppIcon::History, None),
         (
             AppRoute::Playlists,
             "Playlists",
+            "^4",
             AppIcon::Playlist,
             (props.playlist_count > 0).then_some(props.playlist_count),
         ),
-        (AppRoute::Settings, "Settings", AppIcon::Settings, None),
+        (AppRoute::Settings, "Settings", "^5", AppIcon::Settings, None),
     ];
 
     Sidebar::new("forest-nav-sidebar")
@@ -113,16 +115,19 @@ pub fn render_sidebar(
                     })
                     .child(
                         SidebarGroupContent::new().child(SidebarMenu::new().children(
-                            nav_items.into_iter().map(|(route, label, icon, count)| {
+                            nav_items.into_iter().map(|(route, label, shortcut, icon, count)| {
                                 let is_active = props.active == route;
                                 let on_select = on_select.clone();
+                                let badge_text = count
+                                    .map(|n| format!("{n}  {shortcut}"))
+                                    .unwrap_or_else(|| shortcut.to_string());
                                 let mut btn = SidebarMenuButton::new(("nav-item", route as usize))
                                     .icon(icon)
                                     .label(label)
-                                    .tooltip(label)
+                                    .tooltip(format!("{label} ({shortcut})"))
                                     .active(is_active)
                                     .icon_collapsed(collapsed)
-                                    .has_action(count.is_some() && !collapsed)
+                                    .has_action(!collapsed)
                                     .theme(theme)
                                     .on_click(move |ev, win, cx| on_select(route, ev, win, cx));
                                 if is_active {
@@ -130,9 +135,9 @@ pub fn render_sidebar(
                                 }
                                 SidebarMenuItem::new()
                                     .child(btn)
-                                    .when_some(count.filter(|_| !collapsed), |item, n| {
+                                    .when(!collapsed, |item| {
                                         item.child(
-                                            SidebarMenuBadge::new(n.to_string()).theme(theme),
+                                            SidebarMenuBadge::new(badge_text).theme(theme),
                                         )
                                     })
                             }),
@@ -179,7 +184,7 @@ pub fn render_sidebar(
                         div()
                             .text_size(px(10.5))
                             .text_color(theme.text_muted)
-                            .child("Private & local · Ctrl+B"),
+                            .child("Ctrl+1–5 · Ctrl+B"),
                     )
                     .into_any_element()
             }),
