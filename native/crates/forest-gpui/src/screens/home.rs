@@ -66,7 +66,7 @@ pub fn render_home(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(Input::new(url_input).theme(theme)),
+                                    .child(Input::new(url_input).search().theme(theme)),
                             )
                             .child(
                                 Button::new("inspect-btn")

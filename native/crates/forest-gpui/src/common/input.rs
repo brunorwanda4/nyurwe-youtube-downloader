@@ -16,11 +16,13 @@ use gpui_kit::{
 use crate::common::button::{Button, ButtonSize};
 use crate::common::field::Field;
 use crate::common::label::Label;
-use crate::common::utils::{PresetSpacing, PresetTokens, StyleComposeExt};
-use crate::components::icon::AppIcon;
+use crate::common::utils::{
+    PresetSpacing, PresetTokens, StyleComposeExt, focus_ring_shadow, invalid_ring_shadow,
+};
+use crate::components::icon::{AppIcon, IconSize, IconTone, app_icon};
 use crate::theme::{FONT_FAMILY, SemanticTheme};
 
-/// Underline text input matching `Input` in `web/src/components/ui/input.tsx`.
+/// Bordered text input with optional leading icon, focus ring, and Forest Download styling.
 #[derive(IntoElement)]
 pub struct Input {
     id: Option<ElementId>,
@@ -29,6 +31,7 @@ pub struct Input {
     disabled: bool,
     invalid: bool,
     borderless: bool,
+    prefix_icon: Option<AppIcon>,
     prefix: Option<AnyElement>,
     suffix: Option<AnyElement>,
     theme: Option<SemanticTheme>,
@@ -44,6 +47,7 @@ impl Input {
             disabled: false,
             invalid: false,
             borderless: false,
+            prefix_icon: None,
             prefix: None,
             suffix: None,
             theme: None,
@@ -71,10 +75,21 @@ impl Input {
         self
     }
 
-    /// Removes the bottom underline when nested inside `InputGroup`.
+    /// Removes the border and background when nested inside `InputGroup`.
     pub fn borderless(mut self, borderless: bool) -> Self {
         self.borderless = borderless;
         self
+    }
+
+    /// Renders a Bootstrap icon from `iconflow` inside the left edge of the input.
+    pub fn prefix_icon(mut self, icon: AppIcon) -> Self {
+        self.prefix_icon = Some(icon);
+        self
+    }
+
+    /// Shorthand for a search input with a leading Bootstrap search icon.
+    pub fn search(self) -> Self {
+        self.prefix_icon(AppIcon::Search)
     }
 
     pub fn prefix(mut self, prefix: impl IntoElement) -> Self {
@@ -106,12 +121,24 @@ impl RenderOnce for Input {
         let tokens = PresetTokens::from_theme(theme);
 
         let is_focused = self.state.read(cx).focus_handle(cx).is_focused(window);
-        let border_bottom = if self.invalid {
+        let border_color = if self.invalid {
             tokens.destructive
         } else if is_focused {
             tokens.ring
         } else {
-            tokens.input
+            tokens.border
+        };
+        let bg_color = if tokens.is_dark {
+            tokens.background.opacity(0.65)
+        } else {
+            tokens.card
+        };
+        let hover_border = if self.invalid {
+            tokens.destructive
+        } else if is_focused {
+            tokens.ring
+        } else {
+            tokens.foreground.opacity(0.24)
         };
 
         let mut inner = KitInput::new(&self.state)
@@ -139,20 +166,42 @@ impl RenderOnce for Input {
             inner = inner.suffix(suffix);
         }
 
+        let icon_tone = if self.invalid {
+            IconTone::Destructive
+        } else if is_focused {
+            IconTone::Brand
+        } else {
+            IconTone::Muted
+        };
+
         div()
             .flex()
             .flex_row()
             .items_center()
+            .gap(px(8.0))
             .h(PresetSpacing::CONTROL_DEFAULT) // h-10 (40px)
             .w_full()
             .min_w_0()
-            .rounded(tokens.radius_md)
+            .rounded(tokens.radius_lg)
             .cx_when(!self.borderless, |d| {
-                d.border_b_1().border_color(border_bottom)
+                d.px(px(12.0))
+                    .bg(bg_color)
+                    .border_1()
+                    .border_color(border_color)
+                    .hover(move |s| s.border_color(hover_border))
+            })
+            .cx_when(is_focused && !self.borderless && !self.invalid, |d| {
+                d.shadow(focus_ring_shadow(theme))
+            })
+            .cx_when(self.invalid && !self.borderless, |d| {
+                d.shadow(invalid_ring_shadow(theme))
             })
             .preset_disabled(self.disabled)
             .refine_style(&self.style)
-            .child(inner)
+            .cx_when_some(self.prefix_icon, |d, icon| {
+                d.child(app_icon(icon, IconSize::Sm, icon_tone, theme))
+            })
+            .child(div().flex_1().min_w_0().child(inner))
     }
 }
 

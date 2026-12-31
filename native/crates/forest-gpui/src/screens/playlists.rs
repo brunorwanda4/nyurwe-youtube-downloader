@@ -179,7 +179,9 @@ pub fn render_playlists(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .child(Input::new(add_url_input).theme(theme)),
+                                                .child(
+                                                    Input::new(add_url_input).search().theme(theme),
+                                                ),
                                         )
                                         .child(
                                             Button::new("add-url-pl-btn")

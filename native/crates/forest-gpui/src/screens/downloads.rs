@@ -69,7 +69,7 @@ pub fn render_downloads(
                 .child(
                     div()
                         .w(px(260.0))
-                        .child(Input::new(search_input).theme(theme)),
+                        .child(Input::new(search_input).search().theme(theme)),
                 ),
         )
         // Job list or empty state

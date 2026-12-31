@@ -101,9 +101,9 @@ impl PresetTokens {
     pub fn from_theme(theme: &SemanticTheme) -> Self {
         let is_dark = matches!(theme.mode, ThemeMode::Dark);
         let primary_foreground = if is_dark {
-            theme.text_primary
+            theme.bg_canvas
         } else {
-            theme.bg_surface
+            theme.text_primary
         };
 
         let destructive = if is_dark {
