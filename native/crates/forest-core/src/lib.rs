@@ -405,19 +405,32 @@ impl ForestCore {
             .and_then(|v| v.as_str())
             .map(String::from)
             .unwrap_or_else(|| extract_video_id(trimmed));
+        let thumb_video_id = if is_playlist {
+            let url_vid = extract_video_id(trimmed);
+            if !url_vid.is_empty() {
+                url_vid
+            } else {
+                entries
+                    .first()
+                    .map(|e| e.id.clone())
+                    .unwrap_or_else(|| video_id.clone())
+            }
+        } else {
+            video_id.clone()
+        };
         let thumbnail = val
             .get("thumbnail")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(String::from)
             .unwrap_or_else(|| {
-                if !video_id.is_empty() {
-                    format!("https://i.ytimg.com/vi/{video_id}/mqdefault.jpg")
+                if !thumb_video_id.is_empty() {
+                    format!("https://i.ytimg.com/vi/{thumb_video_id}/mqdefault.jpg")
                 } else {
                     String::new()
                 }
             });
-        let thumbnail_path = self.cache_thumbnail(&video_id, &thumbnail);
+        let thumbnail_path = self.cache_thumbnail(&thumb_video_id, &thumbnail);
         let video_count = if is_playlist {
             entries.len().max(1) as u32
         } else {
@@ -553,7 +566,24 @@ impl ForestCore {
             .timeout(std::time::Duration::from_secs(6))
             .build()
             .ok()?;
-        let bytes = client.get(&fetch_url).send().ok()?.bytes().ok()?;
+        let resp = client.get(&fetch_url).send().ok()?;
+        if !resp.status().is_success() {
+            // Fall back to the exact remote URL if ytimg mqdefault returned 404.
+            if fetch_url != remote_url && !remote_url.is_empty() {
+                let fallback = client.get(remote_url).send().ok()?;
+                if !fallback.status().is_success() {
+                    return None;
+                }
+                let bytes = fallback.bytes().ok()?;
+                if bytes.len() < 128 {
+                    return None;
+                }
+                fs::write(&dest, &bytes).ok()?;
+                return Some(dest.to_string_lossy().into_owned());
+            }
+            return None;
+        }
+        let bytes = resp.bytes().ok()?;
         if bytes.len() < 128 {
             return None;
         }
