@@ -1,5 +1,4 @@
 # Rust / Cargo build outputs
-native/target/
 target/
 
 # Logs and temporary files
