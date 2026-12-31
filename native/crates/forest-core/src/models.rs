@@ -14,6 +14,7 @@ pub enum MediaKind {
 pub enum JobStatus {
     Running,
     Paused,
+    Queued,
     Success,
     Error,
     Cancelled,
@@ -24,9 +25,10 @@ impl JobStatus {
         match self {
             JobStatus::Running => 0,
             JobStatus::Paused => 1,
-            JobStatus::Error => 2,
-            JobStatus::Cancelled => 3,
-            JobStatus::Success => 4,
+            JobStatus::Queued => 2,
+            JobStatus::Error => 3,
+            JobStatus::Cancelled => 4,
+            JobStatus::Success => 5,
         }
     }
 }

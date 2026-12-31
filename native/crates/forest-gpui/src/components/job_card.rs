@@ -13,7 +13,10 @@ use crate::theme::{FONT_FAMILY, SemanticTheme};
 
 #[derive(Clone, Copy)]
 pub enum JobAction {
+    StartNow,
     Pause,
+    Resume,
+    Skip,
     Cancel,
     OpenFolder,
     Remove,
@@ -26,8 +29,11 @@ pub fn render_job_card(
 ) -> impl IntoElement {
     let job_id = job.id.clone();
     let is_running = job.status == JobStatus::Running;
+    let is_queued = job.status == JobStatus::Queued;
+    let is_paused = job.status == JobStatus::Paused;
     let is_done = job.status == JobStatus::Success;
     let is_error = job.status == JobStatus::Error;
+    let is_cancelled = job.status == JobStatus::Cancelled;
 
     let size_text = match (job.downloaded_bytes, job.total_bytes) {
         (Some(dl), Some(tot)) if tot > 0 => format!("{} / {}", format_bytes(dl), format_bytes(tot)),
@@ -37,14 +43,20 @@ pub fn render_job_card(
 
     let status_line = if is_done {
         "Your download is ready.".to_string()
+    } else if is_queued {
+        "Queued · waiting for slot".to_string()
     } else if is_error {
         job.error
             .clone()
             .unwrap_or_else(|| "Download failed.".to_string())
-    } else if job.status == JobStatus::Paused {
-        "Paused".to_string()
-    } else if job.status == JobStatus::Cancelled {
-        "Cancelled".to_string()
+    } else if is_paused {
+        "Paused · click Play to resume".to_string()
+    } else if is_cancelled {
+        if !job.status_text.is_empty() {
+            job.status_text.clone()
+        } else {
+            "Skipped".to_string()
+        }
     } else if !job.status_text.is_empty() {
         job.status_text.clone()
     } else {
@@ -66,15 +78,24 @@ pub fn render_job_card(
         parts.join(" · ")
     } else if is_done {
         "100%".to_string()
+    } else if is_queued {
+        "Queued".to_string()
     } else {
         format!("{}%", job.percent.round() as u32)
     };
 
+    let on_start = on_action.clone();
     let on_pause = on_action.clone();
+    let on_resume = on_action.clone();
+    let on_skip = on_action.clone();
     let on_cancel = on_action.clone();
     let on_open = on_action.clone();
     let on_remove = on_action;
+
+    let id_start = job_id.clone();
     let id_pause = job_id.clone();
+    let id_resume = job_id.clone();
+    let id_skip = job_id.clone();
     let id_cancel = job_id.clone();
     let id_open = job_id.clone();
     let id_remove = job_id;
@@ -86,6 +107,8 @@ pub fn render_job_card(
         .border_1()
         .border_color(if is_error {
             theme.expense_color.opacity(0.4)
+        } else if is_running {
+            theme.primary.opacity(0.30)
         } else {
             theme.border_subtle
         })
@@ -94,7 +117,7 @@ pub fn render_job_card(
         .flex_col()
         .gap(px(10.0))
         .font_family(FONT_FAMILY)
-        // Top row: title + meta + action buttons
+        // Top row: thumbnail + title + meta + action buttons
         .child(
             div()
                 .flex()
@@ -136,7 +159,7 @@ pub fn render_job_card(
                                 .when(!size_text.is_empty(), |el| {
                                     el.child(format!("· {size_text}"))
                                 })
-                                .when_some(job.engine.clone(), |el, eng| {
+                                .when_some(job.engine.clone().filter(|_| !is_queued), |el, eng| {
                                     el.child(
                                         Badge::new(if is_done {
                                             format!("via {eng}")
@@ -154,6 +177,7 @@ pub fn render_job_card(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
+                        // Running: Pause, Skip, Cancel
                         .when(is_running, |el| {
                             el.child(
                                 Button::new(("pause", job.seq))
@@ -163,6 +187,16 @@ pub fn render_job_card(
                                     .theme(theme)
                                     .on_click(move |ev, win, cx| {
                                         on_pause(id_pause.clone(), JobAction::Pause, ev, win, cx)
+                                    }),
+                            )
+                            .child(
+                                Button::new(("skip", job.seq))
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::IconSm)
+                                    .icon_start(AppIcon::SkipForward)
+                                    .theme(theme)
+                                    .on_click(move |ev, win, cx| {
+                                        on_skip(id_skip.clone(), JobAction::Skip, ev, win, cx)
                                     }),
                             )
                             .child(
@@ -176,6 +210,39 @@ pub fn render_job_card(
                                     }),
                             )
                         })
+                        // Queued: Start now, Skip
+                        .when(is_queued, |el| {
+                            el.child(
+                                Button::new(("start-now", job.seq))
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::IconSm)
+                                    .icon_start(AppIcon::Play)
+                                    .theme(theme)
+                                    .on_click(move |ev, win, cx| {
+                                        on_start(
+                                            id_start.clone(),
+                                            JobAction::StartNow,
+                                            ev,
+                                            win,
+                                            cx,
+                                        )
+                                    }),
+                            )
+                        })
+                        // Paused / Failed / Skipped: Resume / Retry
+                        .when(is_paused || is_error || is_cancelled, |el| {
+                            el.child(
+                                Button::new(("resume", job.seq))
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::IconSm)
+                                    .icon_start(AppIcon::Play)
+                                    .theme(theme)
+                                    .on_click(move |ev, win, cx| {
+                                        on_resume(id_resume.clone(), JobAction::Resume, ev, win, cx)
+                                    }),
+                            )
+                        })
+                        // Done: Open folder
                         .when(is_done, |el| {
                             el.child(
                                 Button::new(("open", job.seq))
@@ -188,6 +255,7 @@ pub fn render_job_card(
                                     }),
                             )
                         })
+                        // Non-running: Remove
                         .when(!is_running, |el| {
                             el.child(
                                 Button::new(("remove", job.seq))
@@ -202,8 +270,8 @@ pub fn render_job_card(
                         }),
                 ),
         )
-        // Progress bar — hidden once done!
-        .when(!is_done, |el| {
+        // Progress bar — shown only while actively downloading or paused with progress
+        .when(is_running || (is_paused && job.percent > 0.0), |el| {
             el.child(
                 Progress::new(job.percent as f32)
                     .indicator_color(theme.primary)
@@ -227,6 +295,8 @@ pub fn render_job_card(
                             theme.expense_color
                         } else if is_done {
                             theme.income_color
+                        } else if is_paused {
+                            theme.warning_color
                         } else {
                             theme.text_secondary
                         })

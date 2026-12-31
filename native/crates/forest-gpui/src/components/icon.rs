@@ -26,6 +26,7 @@ pub enum AppIcon {
     Trash,
     Play,
     Pause,
+    SkipForward,
     Close,
     Zap,
     Layers,
@@ -56,6 +57,7 @@ impl AppIcon {
             AppIcon::Trash => "trash",
             AppIcon::Play => "play",
             AppIcon::Pause => "pause",
+            AppIcon::SkipForward => "skip-forward",
             AppIcon::Close => "x-lg",
             AppIcon::Zap => "lightning-charge",
             AppIcon::Layers => "layers",
@@ -65,7 +67,7 @@ impl AppIcon {
 
     pub const fn bootstrap_style(self) -> Style {
         match self {
-            AppIcon::Play | AppIcon::Pause | AppIcon::Zap => Style::Filled,
+            AppIcon::Play | AppIcon::Pause | AppIcon::SkipForward | AppIcon::Zap => Style::Filled,
             _ => Style::Regular,
         }
     }

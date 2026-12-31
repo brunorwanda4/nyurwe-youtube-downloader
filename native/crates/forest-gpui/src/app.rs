@@ -178,18 +178,21 @@ impl ForestRootView {
                     self.model.history = self.model.core.history();
                 }
                 self.model.engine_stats = self.model.core.engine_stats();
+                self.pump_queue();
             }
             DownloadEvent::Paused { job_id } => {
                 if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
                     job.status = JobStatus::Paused;
                     job.speed_bps = None;
                 }
+                self.pump_queue();
             }
             DownloadEvent::Cancelled { job_id } => {
                 if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
                     job.status = JobStatus::Cancelled;
                     job.speed_bps = None;
                 }
+                self.pump_queue();
             }
             DownloadEvent::Failed { job_id, error } => {
                 if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
@@ -198,6 +201,7 @@ impl ForestRootView {
                     job.speed_bps = None;
                 }
                 self.model.engine_stats = self.model.core.engine_stats();
+                self.pump_queue();
             }
         }
     }
@@ -233,7 +237,7 @@ impl ForestRootView {
 
         if media.is_playlist && !media.entries.is_empty() {
             for (idx, entry) in media.entries.iter().enumerate() {
-                self.queue_single_download(
+                self.enqueue_single_download(
                     entry.title.clone(),
                     entry.url.clone(),
                     media.thumbnail_path.clone(),
@@ -243,7 +247,7 @@ impl ForestRootView {
                 );
             }
         } else {
-            self.queue_single_download(
+            self.enqueue_single_download(
                 media.title,
                 media.url,
                 media.thumbnail_path,
@@ -252,11 +256,12 @@ impl ForestRootView {
                 None,
             );
         }
+        self.pump_queue();
         self.model.route = AppRoute::Downloads;
         cx.notify();
     }
 
-    fn queue_single_download(
+    fn enqueue_single_download(
         &mut self,
         title: String,
         url: String,
@@ -290,37 +295,10 @@ impl ForestRootView {
             )
         };
 
-        self.model.jobs.insert(
-            0,
-            UiJob {
-                seq,
-                id: job_id.clone(),
-                title: title.clone(),
-                detail,
-                url: url.clone(),
-                thumbnail_path,
-                folder: folder.clone(),
-                status: JobStatus::Running,
-                percent: 0.0,
-                status_text: "Starting…".into(),
-                engine: Some(self.model.primary_engine_name()),
-                downloaded_bytes: None,
-                total_bytes: None,
-                speed_bps: None,
-                eta_secs: None,
-                error: None,
-            },
-        );
-
-        let tx = self.model.tx.clone();
-        let cb: Arc<dyn Fn(DownloadEvent) + Send + Sync> = Arc::new(move |ev| {
-            let _ = tx.send(CoreMessage::Download(ev));
-        });
-
-        let req = DownloadRequest {
+        let request = DownloadRequest {
             job_id: job_id.clone(),
-            url,
-            title,
+            url: url.clone(),
+            title: title.clone(),
             mode: self.model.mode.clone(),
             quality: self.model.quality.clone(),
             video_format: self.model.video_format.clone(),
@@ -329,10 +307,47 @@ impl ForestRootView {
             embed_thumbnail: self.model.embed_thumbnail,
             embed_metadata: self.model.embed_metadata,
             sponsorblock: self.model.sponsorblock,
-            folder,
+            folder: folder.clone(),
             playlist_title,
             item_index,
         };
+
+        self.model.jobs.push(UiJob {
+            seq,
+            id: job_id,
+            title,
+            detail,
+            url,
+            thumbnail_path,
+            folder,
+            status: JobStatus::Queued,
+            percent: 0.0,
+            status_text: "Queued".into(),
+            engine: None,
+            downloaded_bytes: None,
+            total_bytes: None,
+            speed_bps: None,
+            eta_secs: None,
+            error: None,
+            request,
+        });
+    }
+
+    fn launch_job_by_id(&mut self, job_id: &str) {
+        let primary_engine = self.model.primary_engine_name();
+        let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) else {
+            return;
+        };
+        job.status = JobStatus::Running;
+        job.status_text = "Starting…".into();
+        job.error = None;
+        job.engine = Some(primary_engine);
+        let req = job.request.clone();
+
+        let tx = self.model.tx.clone();
+        let cb: Arc<dyn Fn(DownloadEvent) + Send + Sync> = Arc::new(move |ev| {
+            let _ = tx.send(CoreMessage::Download(ev));
+        });
 
         if let Err(err) = self.model.core.start_download(req, cb) {
             if let Some(j) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
@@ -340,6 +355,51 @@ impl ForestRootView {
                 j.error = Some(err);
             }
         }
+    }
+
+    /// Starts queued jobs up to `self.model.concurrency` (1..=5 simultaneous).
+    fn pump_queue(&mut self) {
+        let limit = self.model.concurrency.clamp(1, 5);
+        while self.model.active_download_count() < limit {
+            let next_id = self
+                .model
+                .jobs
+                .iter()
+                .find(|j| j.status == JobStatus::Queued)
+                .map(|j| j.id.clone());
+            match next_id {
+                Some(id) => self.launch_job_by_id(&id),
+                None => break,
+            }
+        }
+    }
+
+    pub fn set_concurrency(&mut self, value: usize, cx: &mut Context<Self>) {
+        let clamped = value.clamp(1, 5);
+        self.model.concurrency = clamped;
+        self.model.core.update_settings(|s| s.concurrency = clamped);
+        self.pump_queue();
+        cx.notify();
+    }
+
+    pub fn pause_all_downloads(&mut self, cx: &mut Context<Self>) {
+        let running_ids: Vec<String> = self
+            .model
+            .jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Running)
+            .map(|j| j.id.clone())
+            .collect();
+        for job in &mut self.model.jobs {
+            if job.status == JobStatus::Queued {
+                job.status = JobStatus::Paused;
+                job.status_text = "Paused".into();
+            }
+        }
+        for id in running_ids {
+            self.model.core.pause_job(&id);
+        }
+        cx.notify();
     }
 
     pub fn assign_inspected_to_playlist(&mut self, cx: &mut Context<Self>) {
@@ -521,7 +581,7 @@ impl ForestRootView {
                 skipped += 1;
                 continue;
             }
-            self.queue_single_download(
+            self.enqueue_single_download(
                 track.title.clone(),
                 track.url.clone(),
                 None,
@@ -531,6 +591,7 @@ impl ForestRootView {
             );
             queued += 1;
         }
+        self.pump_queue();
 
         if queued == 0 {
             self.model.notice = Some((
@@ -549,8 +610,43 @@ impl ForestRootView {
 
     pub fn handle_job_action(&mut self, job_id: &str, action: JobAction, cx: &mut Context<Self>) {
         match action {
-            JobAction::Pause => self.model.core.pause_job(job_id),
-            JobAction::Cancel => self.model.core.cancel_job(job_id),
+            JobAction::StartNow => {
+                self.launch_job_by_id(job_id);
+            }
+            JobAction::Pause => {
+                self.model.core.pause_job(job_id);
+                if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.status = JobStatus::Paused;
+                    job.speed_bps = None;
+                }
+                self.pump_queue();
+            }
+            JobAction::Resume => {
+                if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.status = JobStatus::Queued;
+                    job.error = None;
+                    job.status_text = "Queued".into();
+                }
+                self.pump_queue();
+            }
+            JobAction::Skip => {
+                self.model.core.cancel_job(job_id);
+                if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.status = JobStatus::Cancelled;
+                    job.status_text = "Skipped".into();
+                    job.speed_bps = None;
+                }
+                self.pump_queue();
+            }
+            JobAction::Cancel => {
+                self.model.core.cancel_job(job_id);
+                if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.status = JobStatus::Cancelled;
+                    job.status_text = "Cancelled".into();
+                    job.speed_bps = None;
+                }
+                self.pump_queue();
+            }
             JobAction::OpenFolder => {
                 if let Some(job) = self.model.jobs.iter().find(|j| j.id == job_id) {
                     let _ = open::that(&job.folder);

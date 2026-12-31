@@ -2,7 +2,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use forest_core::ForestCore;
 use forest_core::models::{
-    CustomPlaylist, DownloadEvent, EngineStatus, HistoryItem, JobStatus, MediaInfo,
+    CustomPlaylist, DownloadEvent, DownloadRequest, EngineStatus, HistoryItem, JobStatus, MediaInfo,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,6 +12,14 @@ pub enum AppRoute {
     History,
     Playlists,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadsFilter {
+    All,
+    Active,
+    Queued,
+    Done,
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +40,7 @@ pub struct UiJob {
     pub speed_bps: Option<f64>,
     pub eta_secs: Option<u64>,
     pub error: Option<String>,
+    pub request: DownloadRequest,
 }
 
 pub enum CoreMessage {
@@ -58,6 +67,8 @@ pub struct AppModel {
     pub media: Option<MediaInfo>,
     pub notice: Option<(bool, String)>,
     pub jobs: Vec<UiJob>,
+    pub concurrency: usize,
+    pub downloads_filter: DownloadsFilter,
     pub next_seq: usize,
     pub playlists: Vec<CustomPlaylist>,
     pub selected_playlist_id: Option<String>,
@@ -71,6 +82,7 @@ pub struct AppModel {
 impl AppModel {
     pub fn new() -> Self {
         let core = ForestCore::open_default();
+        let concurrency = core.settings().concurrency.clamp(1, 5);
         let playlists = core.playlists();
         let history = core.history();
         let engine_stats = core.engine_stats();
@@ -90,6 +102,8 @@ impl AppModel {
             media: None,
             notice: None,
             jobs: Vec::new(),
+            concurrency,
+            downloads_filter: DownloadsFilter::All,
             next_seq: 1,
             playlists,
             selected_playlist_id: None,
@@ -108,6 +122,20 @@ impl AppModel {
             .count()
     }
 
+    pub fn queued_download_count(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Queued)
+            .count()
+    }
+
+    pub fn done_download_count(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Success)
+            .count()
+    }
+
     pub fn primary_engine_name(&self) -> String {
         self.engine_stats
             .first()
@@ -120,13 +148,19 @@ impl AppModel {
         let mut list: Vec<&UiJob> = self
             .jobs
             .iter()
+            .filter(|j| match self.downloads_filter {
+                DownloadsFilter::All => true,
+                DownloadsFilter::Active => matches!(j.status, JobStatus::Running | JobStatus::Paused),
+                DownloadsFilter::Queued => j.status == JobStatus::Queued,
+                DownloadsFilter::Done => j.status == JobStatus::Success,
+            })
             .filter(|j| {
                 q.is_empty()
                     || j.title.to_ascii_lowercase().contains(&q)
                     || j.detail.to_ascii_lowercase().contains(&q)
             })
             .collect();
-        list.sort_by_key(|j| j.status.sort_rank());
+        list.sort_by_key(|j| (j.status.sort_rank(), j.seq));
         list
     }
 }
