@@ -96,8 +96,8 @@ impl ForestRootView {
             });
         }
 
-        // Hydrate per-track thumbnails for restored queue jobs (fixing any shared cover bug).
-        let mut missing_job_thumbs: Vec<(String, String)> = Vec::new();
+        // Hydrate per-track thumbnails for restored queue jobs, prioritizing Running/Paused/Queued first!
+        let mut missing_job_thumbs: Vec<(u8, usize, String, String)> = Vec::new();
         for job in &mut model.jobs {
             let vid = extract_video_id(&job.url);
             if vid.is_empty() {
@@ -113,22 +113,28 @@ impl ForestRootView {
                     job.thumbnail_path = Some(cached);
                 } else {
                     job.thumbnail_path = None;
-                    missing_job_thumbs.push((job.id.clone(), vid));
+                    missing_job_thumbs.push((job.status.sort_rank(), job.seq, job.id.clone(), vid));
                 }
             }
         }
+        missing_job_thumbs.sort_by_key(|(rank, seq, _, _)| (*rank, *seq));
         if !missing_job_thumbs.is_empty() {
             let core_bg = model.core.clone();
             let tx_bg = model.tx.clone();
             std::thread::spawn(move || {
-                let mut resolved = Vec::new();
-                for (id, vid) in missing_job_thumbs.into_iter().take(40) {
+                let mut batch = Vec::new();
+                for (_, _, id, vid) in missing_job_thumbs.into_iter().take(60) {
                     if let Some(path) = core_bg.cache_thumbnail(&vid, "") {
-                        resolved.push((id, path));
+                        batch.push((id, path));
+                        if batch.len() >= 4 {
+                            let _ = tx_bg.send(CoreMessage::JobThumbnailsUpdated(
+                                std::mem::take(&mut batch),
+                            ));
+                        }
                     }
                 }
-                if !resolved.is_empty() {
-                    let _ = tx_bg.send(CoreMessage::JobThumbnailsUpdated(resolved));
+                if !batch.is_empty() {
+                    let _ = tx_bg.send(CoreMessage::JobThumbnailsUpdated(batch));
                 }
             });
         }
@@ -558,6 +564,45 @@ impl ForestRootView {
     pub fn resume_all_downloads(&mut self, cx: &mut Context<Self>) {
         for job in &mut self.model.jobs {
             if job.status == JobStatus::Paused {
+                job.status = JobStatus::Queued;
+                job.error = None;
+                job.status_text = "Queued".into();
+            }
+        }
+        self.pump_queue();
+        self.model.save_queue_to_disk();
+        cx.notify();
+    }
+
+    pub fn pause_playlist_jobs(&mut self, playlist_title: &str, cx: &mut Context<Self>) {
+        let mut running_ids = Vec::new();
+        for job in &mut self.model.jobs {
+            if job.request.playlist_title.as_deref() != Some(playlist_title) {
+                continue;
+            }
+            if job.status == JobStatus::Running {
+                running_ids.push(job.id.clone());
+                job.status = JobStatus::Paused;
+                job.speed_bps = None;
+            } else if job.status == JobStatus::Queued {
+                job.status = JobStatus::Paused;
+                job.status_text = "Paused".into();
+            }
+        }
+        for id in running_ids {
+            self.model.core.pause_job(&id);
+        }
+        self.pump_queue();
+        self.model.save_queue_to_disk();
+        cx.notify();
+    }
+
+    pub fn resume_playlist_jobs(&mut self, playlist_title: &str, cx: &mut Context<Self>) {
+        for job in &mut self.model.jobs {
+            if job.request.playlist_title.as_deref() != Some(playlist_title) {
+                continue;
+            }
+            if matches!(job.status, JobStatus::Paused | JobStatus::Error) {
                 job.status = JobStatus::Queued;
                 job.error = None;
                 job.status_text = "Queued".into();

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use forest_core::models::JobStatus;
 use gpui_kit::prelude::FluentBuilder;
@@ -15,6 +16,27 @@ use crate::components::icon::{AppIcon, IconSize, IconTone, app_icon};
 use crate::components::job_card::render_job_card;
 use crate::state::{DownloadsFilter, UiJob};
 use crate::theme::{FONT_FAMILY, SemanticTheme};
+
+enum DownloadEntry<'a> {
+    Single(&'a UiJob),
+    Playlist {
+        title: String,
+        jobs: Vec<&'a UiJob>,
+        rank: u8,
+        first_seq: usize,
+    },
+}
+
+impl<'a> DownloadEntry<'a> {
+    fn sort_key(&self) -> (u8, usize) {
+        match self {
+            DownloadEntry::Single(j) => (j.status.sort_rank(), j.seq),
+            DownloadEntry::Playlist {
+                rank, first_seq, ..
+            } => (*rank, *first_seq),
+        }
+    }
+}
 
 pub fn render_downloads(
     view: &ForestRootView,
@@ -43,23 +65,35 @@ pub fn render_downloads(
         (DownloadsFilter::Done, format!("Done ({done_count})")),
     ];
 
-    // Partition into standalone single downloads and grouped playlist accordions.
-    let mut singles: Vec<&UiJob> = Vec::new();
-    let mut playlist_groups: BTreeMap<String, Vec<&UiJob>> = BTreeMap::new();
+    // Group playlist jobs together and merge with standalone singles into ONE unified sorted list
+    // so downloading/paused/queued items ALWAYS appear on top and completed items go to the bottom.
+    let mut entries: Vec<DownloadEntry<'_>> = Vec::new();
+    let mut playlist_map: BTreeMap<String, Vec<&UiJob>> = BTreeMap::new();
     for job in sorted {
         if let Some(ref pl_name) = job.request.playlist_title {
             if !pl_name.trim().is_empty() {
-                playlist_groups
-                    .entry(pl_name.clone())
-                    .or_default()
-                    .push(job);
+                playlist_map.entry(pl_name.clone()).or_default().push(job);
                 continue;
             }
         }
-        singles.push(job);
+        entries.push(DownloadEntry::Single(job));
     }
 
-    let has_any_visible = !singles.is_empty() || !playlist_groups.is_empty();
+    for (title, jobs) in playlist_map {
+        let rank = jobs
+            .iter()
+            .map(|j| j.status.sort_rank())
+            .min()
+            .unwrap_or(5);
+        let first_seq = jobs.iter().map(|j| j.seq).min().unwrap_or(0);
+        entries.push(DownloadEntry::Playlist {
+            title,
+            jobs,
+            rank,
+            first_seq,
+        });
+    }
+    entries.sort_by_key(DownloadEntry::sort_key);
 
     div()
         .w_full()
@@ -96,7 +130,7 @@ pub fn render_downloads(
                                 .gap(px(8.0))
                                 .text_size(px(12.5))
                                 .text_color(theme.text_muted)
-                                .child("Active downloads on top; playlists grouped cleanly below.")
+                                .child("Active downloads on top; completed items move to the bottom.")
                                 .child(
                                     Badge::new(if active_count > 0 {
                                         format!("{active_count} active · {queued_count} queued")
@@ -159,7 +193,7 @@ pub fn render_downloads(
                         ),
                 ),
         )
-        // Filter pills + Resume all / Pause all controls
+        // Filter pills + global Resume all / Pause all
         .when(total_count > 0, |el| {
             el.child(
                 div()
@@ -227,8 +261,8 @@ pub fn render_downloads(
                     ),
             )
         })
-        // Content: standalone downloads + grouped Playlist Accordions
-        .child(if !has_any_visible {
+        // Unified sorted list: active/paused/queued playlists & singles on top, completed at bottom
+        .child(if entries.is_empty() {
             div()
                 .pt(px(24.0))
                 .child(
@@ -253,102 +287,266 @@ pub fn render_downloads(
                 )
                 .into_any_element()
         } else {
-            let mut accordion_items: Vec<AccordionItem> = Vec::new();
-            for (pl_title, jobs_in_pl) in playlist_groups {
-                let total_in_pl = jobs_in_pl.len();
-                let active_in_pl = jobs_in_pl
-                    .iter()
-                    .filter(|j| j.status == JobStatus::Running)
-                    .count();
-                let done_in_pl = jobs_in_pl
-                    .iter()
-                    .filter(|j| j.status == JobStatus::Success)
-                    .count();
-                let queued_in_pl = jobs_in_pl
-                    .iter()
-                    .filter(|j| j.status == JobStatus::Queued)
-                    .count();
-                let pct = if total_in_pl > 0 {
-                    (done_in_pl as f32 / total_in_pl as f32) * 100.0
-                } else {
-                    0.0
-                };
-
-                let header_label = format!(
-                    "{pl_title}  ·  {active_in_pl} downloading · {done_in_pl}/{total_in_pl} done · {queued_in_pl} queued"
-                );
-
-                let capped = jobs_in_pl.into_iter().take(50);
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .when(done_in_pl < total_in_pl, |d| {
-                        d.child(
-                            Progress::new(pct)
-                                .indicator_color(theme.primary)
-                                .theme(theme),
-                        )
-                    })
-                    .children(capped.map(|job| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .children(entries.into_iter().enumerate().map(|(entry_idx, entry)| match entry {
+                    DownloadEntry::Single(job) => {
                         let handle = view_handle.clone();
                         render_job_card(job, theme, move |id, action, _, _, cx| {
                             handle.update(cx, |this, cx| {
                                 this.handle_job_action(&id, action, cx);
                             });
                         })
-                    }))
-                    .when(total_in_pl > 50, |d| {
-                        d.child(
-                            div()
-                                .py(px(6.0))
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .child(format!(
-                                    "Showing top 50 of {total_in_pl} tracks in this playlist — use Search above to find any track."
-                                )),
-                        )
-                    });
+                        .into_any_element()
+                    }
+                    DownloadEntry::Playlist {
+                        title,
+                        jobs,
+                        ..
+                    } => {
+                        let total_in_pl = jobs.len();
+                        let active_in_pl = jobs
+                            .iter()
+                            .filter(|j| j.status == JobStatus::Running)
+                            .count();
+                        let paused_in_pl = jobs
+                            .iter()
+                            .filter(|j| j.status == JobStatus::Paused)
+                            .count();
+                        let done_in_pl = jobs
+                            .iter()
+                            .filter(|j| j.status == JobStatus::Success)
+                            .count();
+                        let queued_in_pl = jobs
+                            .iter()
+                            .filter(|j| j.status == JobStatus::Queued)
+                            .count();
+                        let is_all_done = done_in_pl == total_in_pl && total_in_pl > 0;
+                        let pct = if total_in_pl > 0 {
+                            (done_in_pl as f32 / total_in_pl as f32) * 100.0
+                        } else {
+                            0.0
+                        };
+                        let cover_path = jobs.iter().find_map(|j| j.thumbnail_path.clone());
+                        let pl_folder = jobs.first().map(|j| j.folder.clone()).unwrap_or_default();
+                        let title_pause = title.clone();
+                        let title_resume = title.clone();
 
-                accordion_items.push(AccordionItem::new(
-                    AccordionTrigger::new(header_label),
-                    AccordionContent::new().child(body),
-                ));
-            }
+                        let capped = jobs.into_iter().take(50);
+                        let tracks_body = div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .children(capped.map(|job| {
+                                let handle = view_handle.clone();
+                                render_job_card(job, theme, move |id, action, _, _, cx| {
+                                    handle.update(cx, |this, cx| {
+                                        this.handle_job_action(&id, action, cx);
+                                    });
+                                })
+                            }))
+                            .when(total_in_pl > 50, |d| {
+                                d.child(
+                                    div()
+                                        .py(px(6.0))
+                                        .text_size(px(11.5))
+                                        .text_color(theme.text_muted)
+                                        .child(format!(
+                                            "Showing top 50 of {total_in_pl} tracks — use Search above to find any track."
+                                        )),
+                                )
+                            });
 
-            let has_accordions = !accordion_items.is_empty();
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                // Standalone single downloads
-                .children(singles.into_iter().take(40).map(|job| {
-                    let handle = view_handle.clone();
-                    render_job_card(job, theme, move |id, action, _, _, cx| {
-                        handle.update(cx, |this, cx| {
-                            this.handle_job_action(&id, action, cx);
-                        });
-                    })
-                }))
-                // Collapsible playlist download groups using familion Accordion
-                .when(has_accordions, |d| {
-                    d.child(
+                        // Rich playlist card: Cover + Title + Stats + Pause/Resume/Folder + Accordion
                         div()
-                            .rounded(px(12.0))
-                            .bg(theme.bg_surface.opacity(0.65))
+                            .rounded(px(14.0))
+                            .bg(theme.bg_surface)
                             .border_1()
-                            .border_color(theme.border_subtle)
-                            .px(px(16.0))
-                            .py(px(4.0))
+                            .border_color(if active_in_pl > 0 {
+                                theme.primary.opacity(0.35)
+                            } else {
+                                theme.border_subtle
+                            })
+                            .p(px(14.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            // Top header with cover image & playlist controls
                             .child(
-                                Accordion::new("dl-playlists-accordion")
-                                    .multiple()
-                                    .default_open([0])
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(12.0))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(if let Some(path) = cover_path {
+                                                gpui_kit::img(PathBuf::from(path))
+                                                    .w(px(64.0))
+                                                    .h(px(48.0))
+                                                    .rounded(px(8.0))
+                                                    .flex_shrink_0()
+                                                    .into_any_element()
+                                            } else {
+                                                div()
+                                                    .w(px(64.0))
+                                                    .h(px(48.0))
+                                                    .rounded(px(8.0))
+                                                    .bg(theme.bg_canvas.opacity(0.7))
+                                                    .border_1()
+                                                    .border_color(theme.border_subtle)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .flex_shrink_0()
+                                                    .child(app_icon(
+                                                        AppIcon::Playlist,
+                                                        IconSize::Md,
+                                                        IconTone::Brand,
+                                                        theme,
+                                                    ))
+                                                    .into_any_element()
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(8.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(14.5))
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(theme.text_primary)
+                                                                    .truncate()
+                                                                    .child(title.clone()),
+                                                            )
+                                                            .child(
+                                                                Badge::new(format!(
+                                                                    "{total_in_pl} tracks"
+                                                                ))
+                                                                .variant(BadgeVariant::Secondary)
+                                                                .theme(theme),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.5))
+                                                            .text_color(if is_all_done {
+                                                                theme.income_color
+                                                            } else {
+                                                                theme.text_muted
+                                                            })
+                                                            .child(if is_all_done {
+                                                                format!(
+                                                                    "All {total_in_pl} tracks downloaded."
+                                                                )
+                                                            } else {
+                                                                format!(
+                                                                    "{active_in_pl} downloading · {done_in_pl}/{total_in_pl} done · {queued_in_pl} queued{}",
+                                                                    if paused_in_pl > 0 {
+                                                                        format!(" · {paused_in_pl} paused")
+                                                                    } else {
+                                                                        String::new()
+                                                                    }
+                                                                )
+                                                            }),
+                                                    ),
+                                            ),
+                                    )
+                                    // Per-playlist Pause / Resume / Open Folder buttons
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .flex_shrink_0()
+                                            .when(paused_in_pl > 0 || (queued_in_pl > 0 && active_in_pl == 0), |d| {
+                                                d.child(
+                                                    Button::new(("pl-res", entry_idx))
+                                                        .label("Resume")
+                                                        .variant(ButtonVariant::Default)
+                                                        .size(ButtonSize::Xs)
+                                                        .icon_start(AppIcon::Play)
+                                                        .theme(theme)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.resume_playlist_jobs(
+                                                                &title_resume,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                )
+                                            })
+                                            .when(active_in_pl > 0, |d| {
+                                                d.child(
+                                                    Button::new(("pl-pau", entry_idx))
+                                                        .label("Pause")
+                                                        .variant(ButtonVariant::Secondary)
+                                                        .size(ButtonSize::Xs)
+                                                        .icon_start(AppIcon::Pause)
+                                                        .theme(theme)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.pause_playlist_jobs(
+                                                                &title_pause,
+                                                                cx,
+                                                            );
+                                                        })),
+                                                )
+                                            })
+                                            .when(!pl_folder.is_empty(), |d| {
+                                                d.child(
+                                                    Button::new(("pl-dir", entry_idx))
+                                                        .variant(ButtonVariant::Ghost)
+                                                        .size(ButtonSize::IconSm)
+                                                        .icon_start(AppIcon::Folder)
+                                                        .theme(theme)
+                                                        .on_click(move |_, _, _| {
+                                                            let _ = open::that(&pl_folder);
+                                                        }),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            // Overall playlist progress bar (hidden when 100% done!)
+                            .when(!is_all_done, |d| {
+                                d.child(
+                                    Progress::new(pct)
+                                        .indicator_color(theme.primary)
+                                        .theme(theme),
+                                )
+                            })
+                            // Collapsible Accordion of tracks inside this playlist
+                            .child(
+                                Accordion::new(("pl-acc", entry_idx))
+                                    .default_open(if active_in_pl > 0 || paused_in_pl > 0 {
+                                        vec![0]
+                                    } else {
+                                        vec![]
+                                    })
                                     .theme(theme)
-                                    .items(accordion_items),
-                            ),
-                    )
-                })
+                                    .item(AccordionItem::new(
+                                        AccordionTrigger::new(format!(
+                                            "Tracks ({total_in_pl})"
+                                        )),
+                                        AccordionContent::new().child(tracks_body),
+                                    )),
+                            )
+                            .into_any_element()
+                    }
+                }))
                 .into_any_element()
         })
 }
