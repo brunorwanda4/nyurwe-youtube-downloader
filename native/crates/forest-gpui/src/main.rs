@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod assets;
 mod common;
 mod components;
 mod hooks;
@@ -13,9 +14,10 @@ use std::borrow::Cow;
 use gpui_kit::{AppContext, TitlebarOptions, WindowOptions, px, size};
 
 use crate::app::ForestRootView;
+use crate::assets::AppAssets;
 
 fn main() {
-    let application = gpui_kit::application();
+    let application = gpui_kit::application().with_assets(AppAssets);
     application.run(move |cx| {
         gpui_kit::init(cx);
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);

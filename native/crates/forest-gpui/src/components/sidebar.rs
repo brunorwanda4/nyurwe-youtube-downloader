@@ -4,6 +4,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::assets::AppAssets;
 use crate::common::{Badge, BadgeVariant};
 use crate::components::icon::{AppIcon, IconSize, IconTone, app_icon};
 use crate::state::AppRoute;
@@ -59,22 +60,11 @@ pub fn render_sidebar(
                 .gap(px(10.0))
                 .pb(px(8.0))
                 .child(
-                    div()
-                        .w(px(34.0))
-                        .h(px(34.0))
+                    gpui_kit::img(AppAssets::LOGO_PATH)
+                        .w(px(36.0))
+                        .h(px(36.0))
                         .rounded(px(10.0))
-                        .bg(theme.income_color.opacity(0.20))
-                        .border_1()
-                        .border_color(theme.income_color.opacity(0.45))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(app_icon(
-                            AppIcon::Download,
-                            IconSize::Md,
-                            IconTone::Success,
-                            theme,
-                        )),
+                        .flex_shrink_0(),
                 )
                 .child(
                     div()
