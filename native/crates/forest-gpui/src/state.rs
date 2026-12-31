@@ -89,7 +89,10 @@ impl UiJob {
 }
 
 pub enum CoreMessage {
-    Inspected(Result<MediaInfo, String>),
+    Inspected {
+        seq: u64,
+        result: Result<MediaInfo, String>,
+    },
     Download(DownloadEvent),
     PlaylistUrlAdded {
         playlist_id: String,

@@ -5,9 +5,10 @@ use std::time::Duration;
 use forest_core::models::{
     DownloadEvent, DownloadRequest, HistoryItem, JobStatus, PlaylistTrack, extract_video_id, now_ms,
 };
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, ScrollHandle, Styled, Window,
-    div, px,
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, ScrollHandle, Styled,
+    Subscription, Window, div, px,
 };
 
 use crate::common::scroll_area::ScrollbarMode;
@@ -32,6 +33,26 @@ pub struct ForestRootView {
     pub history_search_input: Entity<InputState>,
     pub new_playlist_input: Entity<InputState>,
     pub add_to_playlist_input: Entity<InputState>,
+    pub last_inspected_url: String,
+    pub inspect_seq: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn is_youtube_link(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return false;
+    }
+    let has_host = lower.contains("youtube.com/") || lower.contains("youtu.be/");
+    if !has_host {
+        return false;
+    }
+    // Make sure it's a complete watch/shorts/playlist/youtu.be link, not just "https://youtube.com/"
+    lower.contains("v=")
+        || lower.contains("list=")
+        || lower.contains("/shorts/")
+        || lower.contains("/live/")
+        || lower.contains("youtu.be/")
 }
 
 impl ForestRootView {
@@ -152,6 +173,27 @@ impl ForestRootView {
             });
         }
 
+        let url_sub = cx.subscribe_in(&url_input, window, |this, input, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Change => {
+                    let raw = input.read(cx).value().trim().to_string();
+                    if raw.is_empty() {
+                        this.last_inspected_url.clear();
+                        this.model.media = None;
+                        this.model.inspecting = false;
+                        this.model.notice = None;
+                        cx.notify();
+                    } else if is_youtube_link(&raw) && raw != this.last_inspected_url {
+                        this.trigger_inspect(window, cx);
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.trigger_inspect(window, cx);
+                }
+                _ => {}
+            }
+        });
+
         let sidebar_state = cx.new(|_| SidebarContextState::new(true));
 
         Self {
@@ -164,6 +206,9 @@ impl ForestRootView {
             history_search_input,
             new_playlist_input,
             add_to_playlist_input,
+            last_inspected_url: String::new(),
+            inspect_seq: 0,
+            _subscriptions: vec![url_sub],
         }
     }
 
@@ -172,9 +217,12 @@ impl ForestRootView {
         while let Ok(msg) = self.model.rx.try_recv() {
             changed = true;
             match msg {
-                CoreMessage::Inspected(res) => {
+                CoreMessage::Inspected { seq, result } => {
+                    if seq != self.inspect_seq {
+                        continue;
+                    }
                     self.model.inspecting = false;
-                    match res {
+                    match result {
                         Ok(info) => {
                             self.model.media = Some(info);
                             self.model.notice = None;
@@ -355,13 +403,16 @@ impl ForestRootView {
             cx.notify();
             return;
         }
+        self.last_inspected_url = raw.clone();
+        self.inspect_seq = self.inspect_seq.wrapping_add(1);
+        let seq = self.inspect_seq;
         self.model.inspecting = true;
         self.model.notice = None;
         let core = self.model.core.clone();
         let tx = self.model.tx.clone();
         std::thread::spawn(move || {
-            let res = core.inspect_url(&raw);
-            let _ = tx.send(CoreMessage::Inspected(res));
+            let result = core.inspect_url(&raw);
+            let _ = tx.send(CoreMessage::Inspected { seq, result });
         });
         cx.notify();
     }
