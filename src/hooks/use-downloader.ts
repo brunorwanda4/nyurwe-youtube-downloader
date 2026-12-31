@@ -120,6 +120,8 @@ export function useDownloader() {
         kind: "saved",
         text: "Signed in to YouTube! Cookies are active for all 4 download engines.",
       });
+      setError(null);
+      setInspectNonce((count) => count + 1);
     });
     return () => {
       setupStop.then((stopListening) => stopListening());

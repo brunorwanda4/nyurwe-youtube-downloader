@@ -6,11 +6,17 @@ import {
   CheckCircle2,
   ChevronRight,
   Download,
+  ExternalLink,
+  FileKey2,
   FolderOpen,
   Globe,
   KeyRound,
+  LogIn,
+  RefreshCw,
   Settings2,
+  Trash2,
 } from "lucide-react";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ForestNav } from "@/src/components/forest-nav";
 import { DownloadSelector } from "@/src/components/download-selector";
 import { HistoryView } from "@/src/components/history-view";
@@ -282,157 +288,297 @@ export default function Home() {
                 <h1>Settings</h1>
                 <p>Keep the destination and download engine tuned to your workflow.</p>
               </header>
-              <div className="glass-panel settings-panel">
-                <div>
-                  <span>
-                    <FolderOpen size={20} />
-                  </span>
-                  <p>
-                    <strong>Save location</strong>
-                    <small>{app.folder || "Choose a folder"}</small>
-                  </p>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    type="button"
-                    onClick={app.pickFolder}
-                    disabled={!app.desktop}
-                  >
-                    Change
-                  </Button>
-                </div>
-                <div>
-                  <span>
-                    <Settings2 size={20} />
-                  </span>
-                  <p>
-                    <strong>Download engines</strong>
-                    <small>
-                      {app.missingTools
-                        ? "Setup needed"
-                        : "4 local engines ready: yt-dlp · YouTube.js · ytdl-core · Rust Native"}
-                    </small>
-                  </p>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    type="button"
-                    onClick={app.setupTools}
-                    disabled={!app.desktop || app.settingUp}
-                  >
-                    {app.settingUp ? app.setupText || "Updating…" : "Update"}
-                  </Button>
-                </div>
-                <div className="settings-proxy-row">
-                  <span>
-                    <KeyRound size={20} />
-                  </span>
-                  <p>
-                    <strong>YouTube cookies (cookies.txt)</strong>
-                    <small>
-                      {app.cookiesFile
-                        ? `Active: ${app.cookiesFile}`
-                        : "Optional exported Netscape cookies.txt when YouTube asks for sign-in verification"}
-                    </small>
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      type="button"
-                      onClick={app.signInToYoutube}
-                      disabled={!app.desktop}
-                    >
-                      Sign in to YouTube
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      type="button"
-                      onClick={app.pickCookiesFile}
-                      disabled={!app.desktop}
-                    >
-                      {app.cookiesFile ? "Change file" : "Choose file"}
-                    </Button>
-                    {app.cookiesFile && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        type="button"
-                        onClick={app.clearCookiesFile}
-                        disabled={!app.desktop}
-                      >
-                        Clear
-                      </Button>
-                    )}
-                  </div>
-                  {app.cookiesNotice && (
-                    <small
-                      className={`settings-proxy-notice ${
-                        app.cookiesNotice.kind === "error" ? "is-error" : "is-saved"
-                      }`}
-                    >
-                      {app.cookiesNotice.text}
-                    </small>
-                  )}
-                </div>
-                <div className="settings-proxy-row">
-                  <span>
-                    <Globe size={20} />
-                  </span>
-                  <p>
-                    <strong>Network proxy</strong>
-                    <small>
-                      {app.proxy
-                        ? `Active: ${app.proxy}`
-                        : "Optional authorized HTTP or SOCKS proxy for restricted networks"}
-                    </small>
-                  </p>
-                  <form
-                    className="settings-proxy-form"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      app.saveProxy();
-                    }}
-                  >
-                    <Input
-                      type="text"
-                      value={app.proxyDraft}
-                      onChange={(event) => app.setProxyDraft(event.target.value)}
-                      placeholder="http://proxy.company.local:8080 or socks5://127.0.0.1:1080"
-                      disabled={!app.desktop || app.proxySaving}
-                      className="h-9 text-xs"
-                      aria-label="Network proxy URL"
-                    />
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      type="submit"
-                      disabled={!app.desktop || app.proxySaving || app.proxyDraft.trim() === app.proxy}
-                    >
-                      {app.proxySaving ? "Saving…" : "Save"}
-                    </Button>
-                    {(app.proxy || app.proxyDraft) && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        type="button"
-                        onClick={() => app.saveProxy("")}
-                        disabled={!app.desktop || app.proxySaving}
-                      >
-                        Clear
-                      </Button>
-                    )}
-                  </form>
-                  {app.proxyNotice && (
-                    <small
-                      className={`settings-proxy-notice ${
-                        app.proxyNotice.kind === "error" ? "is-error" : "is-saved"
-                      }`}
-                    >
-                      {app.proxyNotice.text}
-                    </small>
-                  )}
-                </div>
+              <div className="w-full max-w-4xl space-y-6">
+                {/* Group 1: Downloads & Engine */}
+                <section className="space-y-2.5">
+                  <h2 className="px-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/80">
+                    Downloads & Engine
+                  </h2>
+                  <Card className="divide-y divide-white/[0.08] overflow-hidden border-white/12 bg-[#0d241a]/82 p-0 shadow-[0_20px_54px_rgba(0,0,0,0.28),inset_0_1px_rgba(255,255,255,0.06)]">
+                    {/* Save location */}
+                    <div className="flex flex-col gap-3.5 p-5 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex min-w-0 items-start gap-3.5">
+                        <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-white/10 bg-white/[0.04] text-primary">
+                          <FolderOpen size={18} />
+                        </span>
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-semibold text-foreground">Save location</h3>
+                          <p
+                            className="mt-0.5 truncate text-xs text-muted-foreground"
+                            title={app.folder || undefined}
+                          >
+                            {app.folder || "Choose a destination folder for downloads"}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 sm:pl-4">
+                        {app.folder && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            type="button"
+                            onClick={() => app.desktop && revealItemInDir(app.folder).catch(() => {})}
+                            disabled={!app.desktop}
+                          >
+                            <ExternalLink size={13} />
+                            Open
+                          </Button>
+                        )}
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          type="button"
+                          onClick={app.pickFolder}
+                          disabled={!app.desktop}
+                        >
+                          Change folder
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* Download engines */}
+                    <div className="flex flex-col gap-3.5 p-5 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex min-w-0 items-start gap-3.5">
+                        <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-white/10 bg-white/[0.04] text-primary">
+                          <Settings2 size={18} />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-semibold text-foreground">
+                              Download engines
+                            </h3>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                                app.missingTools
+                                  ? "border-warning/40 bg-warning/15 text-[#f6dc9b]"
+                                  : "border-success/35 bg-success/15 text-success"
+                              }`}
+                            >
+                              {app.missingTools ? "Setup needed" : "4 ready"}
+                            </span>
+                          </div>
+                          {app.missingTools ? (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Install the local download engine components to begin.
+                            </p>
+                          ) : (
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                              {["yt-dlp", "YouTube.js", "ytdl-core", "Rust Native"].map((engine) => (
+                                <span
+                                  key={engine}
+                                  className="rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[11px] font-medium text-foreground/80"
+                                >
+                                  {engine}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center sm:pl-4">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          type="button"
+                          onClick={app.setupTools}
+                          disabled={!app.desktop || app.settingUp}
+                        >
+                          <RefreshCw size={13} className={app.settingUp ? "animate-spin" : ""} />
+                          {app.settingUp ? app.setupText || "Updating…" : "Update"}
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
+                </section>
+
+                {/* Group 2: YouTube & Network */}
+                <section className="space-y-2.5">
+                  <h2 className="px-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground/80">
+                    YouTube & Network
+                  </h2>
+                  <Card className="divide-y divide-white/[0.08] overflow-hidden border-white/12 bg-[#0d241a]/82 p-0 shadow-[0_20px_54px_rgba(0,0,0,0.28),inset_0_1px_rgba(255,255,255,0.06)]">
+                    {/* YouTube authentication & cookies */}
+                    <div className="flex flex-col gap-3.5 p-5">
+                      <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
+                        <div className="flex min-w-0 items-start gap-3.5">
+                          <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-white/10 bg-white/[0.04] text-primary">
+                            <KeyRound size={18} />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-sm font-semibold text-foreground">
+                                YouTube account & cookies
+                              </h3>
+                              {app.cookiesFile && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-success/35 bg-success/15 px-2 py-0.5 text-[10.5px] font-medium text-success">
+                                  <CheckCircle2 size={11} />
+                                  Connected
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                              {app.cookiesFile
+                                ? "Authenticated cookies are active across all 4 engines."
+                                : "Sign in or import a Netscape cookies.txt file when YouTube asks for verification."}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 flex-wrap items-center gap-2 lg:pl-4">
+                          <Button
+                            size="sm"
+                            type="button"
+                            onClick={app.signInToYoutube}
+                            disabled={!app.desktop}
+                          >
+                            <LogIn size={13} />
+                            {app.cookiesFile ? "Re-authenticate" : "Sign in to YouTube"}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            type="button"
+                            onClick={app.pickCookiesFile}
+                            disabled={!app.desktop}
+                          >
+                            <FileKey2 size={13} />
+                            {app.cookiesFile ? "Change file" : "Import file"}
+                          </Button>
+                          {app.cookiesFile && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              type="button"
+                              onClick={app.clearCookiesFile}
+                              disabled={!app.desktop}
+                              className="text-muted-foreground hover:text-destructive"
+                            >
+                              <Trash2 size={13} />
+                              Clear
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      {app.cookiesFile && (
+                        <div className="ml-[54px] flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-black/25 px-3 py-2 text-xs max-sm:ml-0">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-[#f5e3a6]">
+                              {app.cookiesFile.split(/[\\/]/).pop() || "cookies.txt"}
+                            </span>
+                            <span
+                              className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+                              title={app.cookiesFile}
+                            >
+                              {app.cookiesFile}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {app.cookiesNotice && (
+                        <div
+                          className={`ml-[54px] flex items-center gap-2 rounded-xl border px-3 py-2 text-xs max-sm:ml-0 ${
+                            app.cookiesNotice.kind === "error"
+                              ? "border-destructive/35 bg-destructive/12 text-[#ffd5ce]"
+                              : "border-success/30 bg-success/10 text-success"
+                          }`}
+                        >
+                          {app.cookiesNotice.kind === "error" ? (
+                            <AlertTriangle size={13} className="shrink-0" />
+                          ) : (
+                            <CheckCircle2 size={13} className="shrink-0" />
+                          )}
+                          <span>{app.cookiesNotice.text}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Network proxy */}
+                    <div className="flex flex-col gap-3 p-5">
+                      <div className="flex min-w-0 items-start gap-3.5">
+                        <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-white/10 bg-white/[0.04] text-primary">
+                          <Globe size={18} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-semibold text-foreground">Network proxy</h3>
+                            {app.proxy && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-primary/35 bg-primary/15 px-2 py-0.5 text-[10.5px] font-medium text-[#fff1c3]">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {app.proxy
+                              ? `Routing traffic through ${app.proxy}`
+                              : "Optional authorized HTTP or SOCKS proxy for restricted networks."}
+                          </p>
+
+                          <form
+                            className="mt-3 flex flex-wrap items-center gap-2"
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              app.saveProxy();
+                            }}
+                          >
+                            <Input
+                              type="text"
+                              value={app.proxyDraft}
+                              onChange={(event) => app.setProxyDraft(event.target.value)}
+                              placeholder="http://proxy.company.local:8080 or socks5://127.0.0.1:1080"
+                              disabled={!app.desktop || app.proxySaving}
+                              className="h-9 min-w-[240px] flex-1 bg-black/25 text-xs"
+                              aria-label="Network proxy URL"
+                            />
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              type="submit"
+                              disabled={
+                                !app.desktop ||
+                                app.proxySaving ||
+                                app.proxyDraft.trim() === app.proxy
+                              }
+                            >
+                              {app.proxySaving ? "Saving…" : "Save"}
+                            </Button>
+                            {(app.proxy || app.proxyDraft) && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                type="button"
+                                onClick={() => app.saveProxy("")}
+                                disabled={!app.desktop || app.proxySaving}
+                                className="text-muted-foreground hover:text-destructive"
+                              >
+                                <Trash2 size={13} />
+                                Clear
+                              </Button>
+                            )}
+                          </form>
+
+                          {app.proxyNotice && (
+                            <div
+                              className={`mt-2.5 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ${
+                                app.proxyNotice.kind === "error"
+                                  ? "border-destructive/35 bg-destructive/12 text-[#ffd5ce]"
+                                  : "border-success/30 bg-success/10 text-success"
+                              }`}
+                            >
+                              {app.proxyNotice.kind === "error" ? (
+                                <AlertTriangle size={13} className="shrink-0" />
+                              ) : (
+                                <CheckCircle2 size={13} className="shrink-0" />
+                              )}
+                              <span>{app.proxyNotice.text}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </Card>
+                </section>
               </div>
             </section>
           )}

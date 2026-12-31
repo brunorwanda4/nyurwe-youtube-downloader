@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 
 mod fallback_engines;
@@ -282,15 +282,19 @@ fn set_cookies_file(
 fn managed_cookies_file(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
-        .app_data_dir()
+        .app_local_data_dir()
         .map_err(|error| format!("Could not find the app data folder: {error}"))?;
     Ok(dir.join("youtube-cookies.txt"))
 }
 
+fn is_youtube_domain(domain: &str) -> bool {
+    let lower = domain.trim_start_matches('.').to_ascii_lowercase();
+    lower == "youtube.com" || lower.ends_with(".youtube.com")
+}
+
 fn is_youtube_or_google_domain(domain: &str) -> bool {
     let lower = domain.trim_start_matches('.').to_ascii_lowercase();
-    lower == "youtube.com"
-        || lower.ends_with(".youtube.com")
+    is_youtube_domain(&lower)
         || lower == "google.com"
         || lower.ends_with(".google.com")
         || lower == "youtu.be"
@@ -299,13 +303,18 @@ fn is_youtube_or_google_domain(domain: &str) -> bool {
         || lower.ends_with(".googlevideo.com")
 }
 
-fn has_youtube_auth_cookie(cookies: &[tauri::webview::Cookie<'_>]) -> bool {
-    cookies.iter().any(|c| {
-        let domain = c.domain().unwrap_or("");
-        is_youtube_or_google_domain(domain)
+fn has_youtube_auth_cookie(cookies: &[(String, tauri::webview::Cookie<'_>)]) -> bool {
+    cookies.iter().any(|(domain, c)| {
+        is_youtube_domain(domain)
             && matches!(
                 c.name(),
-                "SAPISID" | "__Secure-3PAPISID" | "SID" | "__Secure-3PSID" | "LOGIN_INFO"
+                "LOGIN_INFO"
+                    | "SAPISID"
+                    | "__Secure-3PAPISID"
+                    | "__Secure-1PAPISID"
+                    | "SID"
+                    | "__Secure-3PSID"
+                    | "__Secure-1PSID"
             )
             && !c.value().is_empty()
     })
@@ -313,11 +322,11 @@ fn has_youtube_auth_cookie(cookies: &[tauri::webview::Cookie<'_>]) -> bool {
 
 fn write_netscape_cookies_file(
     app: &AppHandle,
-    cookies: &[tauri::webview::Cookie<'_>],
+    cookies: &[(String, tauri::webview::Cookie<'_>)],
 ) -> Result<Option<String>, String> {
     let filtered: Vec<_> = cookies
         .iter()
-        .filter(|c| is_youtube_or_google_domain(c.domain().unwrap_or("")))
+        .filter(|(domain, _)| is_youtube_or_google_domain(domain))
         .collect();
 
     if filtered.is_empty() {
@@ -335,8 +344,7 @@ fn write_netscape_cookies_file(
     );
 
     let mut seen = HashSet::new();
-    for c in filtered {
-        let domain = c.domain().unwrap_or(".youtube.com");
+    for (domain, c) in filtered {
         let path_str = c.path().unwrap_or("/");
         let name = c.name();
         let dedup_key = format!("{domain}\t{path_str}\t{name}");
@@ -371,25 +379,44 @@ fn collect_and_save_webview_cookies(
     window: &WebviewWindow,
     require_auth: bool,
 ) -> Result<Option<String>, String> {
-    let mut all_cookies = window.cookies().unwrap_or_default();
-    if all_cookies.is_empty() {
-        if let Ok(yt_url) = Url::parse("https://www.youtube.com/") {
-            if let Ok(yt_cookies) = window.cookies_for_url(yt_url) {
-                all_cookies.extend(yt_cookies);
-            }
-        }
-        if let Ok(google_url) = Url::parse("https://accounts.google.com/") {
-            if let Ok(google_cookies) = window.cookies_for_url(google_url) {
-                all_cookies.extend(google_cookies);
+    let mut tagged_cookies: Vec<(String, tauri::webview::Cookie<'_>)> = Vec::new();
+
+    if let Ok(global_cookies) = window.cookies() {
+        for c in global_cookies {
+            let domain = c.domain().unwrap_or("").to_string();
+            if !domain.is_empty() {
+                tagged_cookies.push((domain, c));
             }
         }
     }
 
-    if require_auth && !has_youtube_auth_cookie(&all_cookies) {
+    let target_urls = [
+        ("https://www.youtube.com/", ".youtube.com"),
+        ("https://m.youtube.com/", ".youtube.com"),
+        ("https://accounts.google.com/", ".google.com"),
+        ("https://www.google.com/", ".google.com"),
+    ];
+
+    for (raw_url, fallback_domain) in target_urls {
+        if let Ok(parsed) = Url::parse(raw_url) {
+            if let Ok(url_cookies) = window.cookies_for_url(parsed) {
+                for c in url_cookies {
+                    let domain = c
+                        .domain()
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or(fallback_domain)
+                        .to_string();
+                    tagged_cookies.push((domain, c));
+                }
+            }
+        }
+    }
+
+    if require_auth && !has_youtube_auth_cookie(&tagged_cookies) {
         return Ok(None);
     }
 
-    let Some(saved_path) = write_netscape_cookies_file(app, &all_cookies)? else {
+    let Some(saved_path) = write_netscape_cookies_file(app, &tagged_cookies)? else {
         return Ok(None);
     };
 
@@ -404,7 +431,7 @@ fn collect_and_save_webview_cookies(
 }
 
 #[tauri::command]
-fn open_youtube_login(app: AppHandle) -> Result<(), String> {
+async fn open_youtube_login(app: AppHandle) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("youtube-login") {
         let _ = existing.show();
         let _ = existing.set_focus();
@@ -417,39 +444,56 @@ fn open_youtube_login(app: AppHandle) -> Result<(), String> {
     .map_err(|error| format!("Invalid YouTube login URL: {error}"))?;
 
     let app_for_load = app.clone();
-    let app_for_close = app.clone();
     let saved_once = Arc::new(AtomicBool::new(false));
     let saved_for_load = Arc::clone(&saved_once);
-    let saved_for_close = Arc::clone(&saved_once);
 
     let window = WebviewWindowBuilder::new(&app, "youtube-login", WebviewUrl::External(login_url))
         .title("Sign in to YouTube — Forest Download")
         .inner_size(540.0, 720.0)
         .center()
+        .background_color(tauri::window::Color(11, 31, 22, 255))
         .on_page_load(move |win, payload| {
             if payload.event() != PageLoadEvent::Finished {
                 return;
             }
             let host = payload.url().host_str().unwrap_or("");
-            if host.ends_with("youtube.com") && !saved_for_load.load(Ordering::Relaxed) {
-                if let Ok(Some(_)) = collect_and_save_webview_cookies(&app_for_load, &win, true) {
-                    saved_for_load.store(true, Ordering::Relaxed);
-                    let _ = win.close();
-                }
+            if (host == "www.youtube.com" || host == "m.youtube.com" || host == "youtube.com")
+                && !saved_for_load.load(Ordering::Relaxed)
+            {
+                let app_bg = app_for_load.clone();
+                let win_bg = win.clone();
+                let saved_bg = Arc::clone(&saved_for_load);
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    if saved_bg.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Ok(Some(_)) = collect_and_save_webview_cookies(&app_bg, &win_bg, true) {
+                        saved_bg.store(true, Ordering::Relaxed);
+                        let _ = win_bg.close();
+                    }
+                });
             }
         })
         .build()
         .map_err(|error| format!("Could not open YouTube sign-in window: {error}"))?;
 
-    let win_for_close = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { .. } = event {
-            if !saved_for_close.load(Ordering::Relaxed) {
-                if let Ok(Some(_)) =
-                    collect_and_save_webview_cookies(&app_for_close, &win_for_close, true)
-                {
-                    saved_for_close.store(true, Ordering::Relaxed);
-                }
+    let app_for_poll = app.clone();
+    let win_for_poll = window.clone();
+    let saved_for_poll = Arc::clone(&saved_once);
+    std::thread::spawn(move || {
+        for _ in 0..180 {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if saved_for_poll.load(Ordering::Relaxed) {
+                break;
+            }
+            if app_for_poll.get_webview_window("youtube-login").is_none() {
+                break;
+            }
+            if let Ok(Some(_)) = collect_and_save_webview_cookies(&app_for_poll, &win_for_poll, true) {
+                saved_for_poll.store(true, Ordering::Relaxed);
+                let _ = win_for_poll.close();
+                break;
             }
         }
     });
@@ -458,7 +502,7 @@ fn open_youtube_login(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn sync_youtube_login_cookies(app: AppHandle) -> Result<String, String> {
+async fn sync_youtube_login_cookies(app: AppHandle) -> Result<String, String> {
     let window = app
         .get_webview_window("youtube-login")
         .ok_or_else(|| "YouTube sign-in window is not open.".to_string())?;
@@ -2161,12 +2205,18 @@ pub fn run() {
         .setup(|app| {
             let saved = load_saved_settings(app.handle());
             let state = app.state::<Running>();
-            if let Some(saved_proxy) = saved.proxy {
+            if let Some(saved_proxy) = saved.proxy.clone() {
                 if let Ok(mut guard) = state.proxy.lock() {
                     *guard = Some(saved_proxy);
                 }
             }
-            if let Some(saved_cookies) = saved.cookies_file {
+            let resolved_cookies = saved.cookies_file.or_else(|| {
+                managed_cookies_file(app.handle())
+                    .ok()
+                    .filter(|p| p.is_file())
+                    .map(|p| p.to_string_lossy().to_string())
+            });
+            if let Some(saved_cookies) = resolved_cookies {
                 if let Ok(mut guard) = state.cookies_file.lock() {
                     *guard = Some(saved_cookies);
                 }
