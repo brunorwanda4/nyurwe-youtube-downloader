@@ -1,0 +1,511 @@
+pub mod cookies;
+pub mod engine;
+pub mod models;
+pub mod playlists;
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use crate::cookies::repair_netscape_cookies_file;
+use crate::engine::{
+    RunCtx, base_command, build_engine_status_views, execute_smart_download, is_ssl_cert_error,
+};
+use crate::models::{
+    AppSettings, CustomPlaylist, DownloadEvent, DownloadRequest, EngineMetric, EngineStatus,
+    HistoryItem, MediaInfo, PlaylistTrack, extract_video_id, now_ms,
+};
+use crate::playlists::deduplicate_tracks;
+
+/// Shared, UI-agnostic Forest Download core.
+/// Designed to power both the Windows GPUI desktop app and future Android builds.
+#[derive(Clone)]
+pub struct ForestCore {
+    data_dir: PathBuf,
+    settings: Arc<Mutex<AppSettings>>,
+    engine_stats: Arc<Mutex<HashMap<String, EngineMetric>>>,
+    playlists: Arc<Mutex<Vec<CustomPlaylist>>>,
+    history: Arc<Mutex<Vec<HistoryItem>>>,
+    children: Arc<Mutex<HashMap<String, Child>>>,
+    cancelled: Arc<Mutex<HashSet<String>>>,
+    paused: Arc<Mutex<HashSet<String>>>,
+    relax_ssl: Arc<AtomicBool>,
+}
+
+impl ForestCore {
+    pub fn open_default() -> Self {
+        let data_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("com.brunorwanda.ytgrab");
+        let _ = fs::create_dir_all(&data_dir);
+
+        let settings_path = data_dir.join("settings.json");
+        let mut settings: AppSettings = fs::read_to_string(&settings_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        if settings.download_folder.as_deref().unwrap_or("").is_empty() {
+            let dl = dirs::download_dir()
+                .unwrap_or_else(|| data_dir.clone())
+                .to_string_lossy()
+                .into_owned();
+            settings.download_folder = Some(dl);
+        }
+
+        // Auto-detect managed youtube-cookies.txt and repair host-only domain flags.
+        let managed_cookies = data_dir.join("youtube-cookies.txt");
+        if settings.cookies_file.is_none() && managed_cookies.is_file() {
+            settings.cookies_file = Some(managed_cookies.to_string_lossy().into_owned());
+        }
+        if let Some(ref cpath) = settings.cookies_file {
+            if Path::new(cpath).is_file() {
+                repair_netscape_cookies_file(cpath);
+            }
+        }
+
+        let engine_stats: HashMap<String, EngineMetric> =
+            fs::read_to_string(data_dir.join("engine-stats.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+
+        let playlists: Vec<CustomPlaylist> =
+            fs::read_to_string(data_dir.join("custom-playlists.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+
+        let history: Vec<HistoryItem> = fs::read_to_string(data_dir.join("history.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        Self {
+            data_dir,
+            settings: Arc::new(Mutex::new(settings)),
+            engine_stats: Arc::new(Mutex::new(engine_stats)),
+            playlists: Arc::new(Mutex::new(playlists)),
+            history: Arc::new(Mutex::new(history)),
+            children: Arc::new(Mutex::new(HashMap::new())),
+            cancelled: Arc::new(Mutex::new(HashSet::new())),
+            paused: Arc::new(Mutex::new(HashSet::new())),
+            relax_ssl: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn tools_dir(&self) -> PathBuf {
+        self.data_dir.join("tools")
+    }
+
+    pub fn resolve_tool(&self, name: &str) -> Option<String> {
+        let exe = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        };
+        let local = self.tools_dir().join(&exe);
+        if local.is_file() {
+            return Some(local.to_string_lossy().into_owned());
+        }
+        None
+    }
+
+    pub fn settings(&self) -> AppSettings {
+        self.settings.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn update_settings(&self, mutate: impl FnOnce(&mut AppSettings)) {
+        if let Ok(mut guard) = self.settings.lock() {
+            mutate(&mut guard);
+            if let Ok(json) = serde_json::to_string_pretty(&*guard) {
+                let _ = fs::write(self.data_dir.join("settings.json"), json);
+            }
+        }
+    }
+
+    pub fn engine_stats(&self) -> Vec<EngineStatus> {
+        self.engine_stats
+            .lock()
+            .map(|g| build_engine_status_views(&g))
+            .unwrap_or_else(|_| build_engine_status_views(&HashMap::new()))
+    }
+
+    pub fn reset_engine_stats(&self) -> Vec<EngineStatus> {
+        if let Ok(mut guard) = self.engine_stats.lock() {
+            guard.clear();
+            let _ = fs::write(self.data_dir.join("engine-stats.json"), "{}");
+            return build_engine_status_views(&guard);
+        }
+        build_engine_status_views(&HashMap::new())
+    }
+
+    pub fn playlists(&self) -> Vec<CustomPlaylist> {
+        self.playlists.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn save_playlists_locked(&self, list: &[CustomPlaylist]) {
+        if let Ok(json) = serde_json::to_string_pretty(list) {
+            let _ = fs::write(self.data_dir.join("custom-playlists.json"), json);
+        }
+    }
+
+    pub fn create_playlist(
+        &self,
+        title: String,
+        mode: String,
+        audio_format: String,
+        quality: String,
+        tracks: Vec<PlaylistTrack>,
+    ) -> CustomPlaylist {
+        let pl = CustomPlaylist {
+            id: format!("pl-{}", now_ms()),
+            title: if title.trim().is_empty() {
+                "Untitled Playlist".into()
+            } else {
+                title.trim().to_string()
+            },
+            mode,
+            audio_format,
+            quality,
+            folder: self
+                .settings()
+                .download_folder
+                .unwrap_or_default(),
+            created_at_ms: now_ms(),
+            tracks,
+        };
+        if let Ok(mut guard) = self.playlists.lock() {
+            guard.insert(0, pl.clone());
+            self.save_playlists_locked(&guard);
+        }
+        pl
+    }
+
+    pub fn add_tracks_to_playlist(
+        &self,
+        playlist_id: &str,
+        incoming: &[PlaylistTrack],
+    ) -> (usize, usize, usize) {
+        if let Ok(mut guard) = self.playlists.lock() {
+            if let Some(pl) = guard.iter_mut().find(|p| p.id == playlist_id) {
+                let (merged, added, skipped) = deduplicate_tracks(&pl.tracks, incoming);
+                let total = merged.len();
+                pl.tracks = merged;
+                self.save_playlists_locked(&guard);
+                return (added, skipped, total);
+            }
+        }
+        (0, 0, 0)
+    }
+
+    pub fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) {
+        if let Ok(mut guard) = self.playlists.lock() {
+            if let Some(pl) = guard.iter_mut().find(|p| p.id == playlist_id) {
+                pl.tracks.retain(|t| t.id != track_id);
+                self.save_playlists_locked(&guard);
+            }
+        }
+    }
+
+    pub fn combine_playlists(
+        &self,
+        source_ids: &[String],
+        title: String,
+        mode: String,
+    ) -> (CustomPlaylist, usize, usize) {
+        let existing = self.playlists();
+        let mut combined: Vec<PlaylistTrack> = Vec::new();
+        let mut skipped_total = 0_usize;
+        for pl in existing.iter().filter(|p| source_ids.contains(&p.id)) {
+            let (merged, _, skipped) = deduplicate_tracks(&combined, &pl.tracks);
+            combined = merged;
+            skipped_total += skipped;
+        }
+        let total = combined.len();
+        let created = self.create_playlist(title, mode, "mp3".into(), "best".into(), combined);
+        (created, total, skipped_total)
+    }
+
+    pub fn delete_playlist(&self, playlist_id: &str) {
+        if let Ok(mut guard) = self.playlists.lock() {
+            guard.retain(|p| p.id != playlist_id);
+            self.save_playlists_locked(&guard);
+        }
+    }
+
+    pub fn history(&self) -> Vec<HistoryItem> {
+        self.history.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn record_history(&self, item: HistoryItem) {
+        if let Ok(mut guard) = self.history.lock() {
+            guard.retain(|h| h.id != item.id);
+            guard.insert(0, item);
+            guard.truncate(200);
+            if let Ok(json) = serde_json::to_string_pretty(&*guard) {
+                let _ = fs::write(self.data_dir.join("history.json"), json);
+            }
+        }
+    }
+
+    pub fn clear_history(&self) {
+        if let Ok(mut guard) = self.history.lock() {
+            guard.clear();
+            let _ = fs::write(self.data_dir.join("history.json"), "[]");
+        }
+    }
+
+    pub fn inspect_url(&self, raw_url: &str) -> Result<MediaInfo, String> {
+        let trimmed = raw_url.trim();
+        let parsed = url::Url::parse(trimmed).map_err(|_| "Paste a valid YouTube URL.")?;
+        let is_playlist = parsed.query_pairs().any(|(k, v)| k == "list" && !v.is_empty())
+            || parsed.path().contains("playlist");
+
+        let ytdlp = self
+            .resolve_tool("yt-dlp")
+            .ok_or("yt-dlp is not installed yet in AppData/Local/com.brunorwanda.ytgrab/tools.")?;
+        let settings = self.settings();
+        let mut args: Vec<String> = vec![
+            "--ignore-config".into(),
+            "--dump-single-json".into(),
+            "--no-warnings".into(),
+            "--retries".into(),
+            "2".into(),
+            "--socket-timeout".into(),
+            "15".into(),
+        ];
+        if let Some(deno) = self.resolve_tool("deno") {
+            args.push("--js-runtimes".into());
+            args.push(format!("deno:{deno}"));
+        }
+        if let Some(ref cookies) = settings.cookies_file {
+            if Path::new(cookies).is_file() {
+                args.push("--cookies".into());
+                args.push(cookies.clone());
+            }
+        }
+        if let Some(ref proxy) = settings.proxy {
+            args.push("--proxy".into());
+            args.push(proxy.clone());
+        }
+        if is_playlist {
+            args.push("--flat-playlist".into());
+        } else {
+            args.push("--no-playlist".into());
+        }
+        if self.relax_ssl.load(std::sync::atomic::Ordering::Relaxed) {
+            args.push("--no-check-certificates".into());
+        }
+        args.push(trimmed.to_string());
+
+        let mut output = base_command(&ytdlp)
+            .args(&args)
+            .output()
+            .map_err(|e| format!("Failed to run yt-dlp: {e}"))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if is_ssl_cert_error(&stderr) {
+                self.relax_ssl
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                args.insert(0, "--no-check-certificates".into());
+                output = base_command(&ytdlp)
+                    .args(&args)
+                    .output()
+                    .map_err(|e| format!("Failed to run yt-dlp: {e}"))?;
+            }
+        }
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let line = stderr
+                .lines()
+                .map(str::trim)
+                .find(|l| l.starts_with("ERROR:"))
+                .unwrap_or("Could not inspect this YouTube link.");
+            return Err(line.to_string());
+        }
+
+        let val: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "Unreadable JSON returned by yt-dlp.")?;
+
+        let entries: Vec<PlaylistTrack> = val
+            .get("entries")
+            .and_then(|e| e.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(|item| {
+                        let id = item
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let u = item
+                            .get("webpage_url")
+                            .or_else(|| item.get("url"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| {
+                                if s.starts_with("http") {
+                                    s.to_string()
+                                } else {
+                                    format!("https://www.youtube.com/watch?v={id}")
+                                }
+                            })
+                            .unwrap_or_else(|| format!("https://www.youtube.com/watch?v={id}"));
+                        PlaylistTrack {
+                            id: id.clone(),
+                            url: u,
+                            title: item
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Untitled")
+                                .to_string(),
+                            channel: item
+                                .get("channel")
+                                .or_else(|| item.get("uploader"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            duration: item
+                                .get("duration")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0) as u64,
+                            thumbnail: if !id.is_empty() {
+                                format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")
+                            } else {
+                                String::new()
+                            },
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let title = val
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        let channel = val
+            .get("channel")
+            .or_else(|| val.get("uploader"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("YouTube")
+            .to_string();
+        let duration = val
+            .get("duration")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as u64;
+        let video_id = val
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or_else(|| extract_video_id(trimmed));
+        let thumbnail = val
+            .get("thumbnail")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let video_count = if is_playlist {
+            entries.len().max(1) as u32
+        } else {
+            1
+        };
+
+        Ok(MediaInfo {
+            title,
+            channel,
+            url: trimmed.to_string(),
+            video_id,
+            duration,
+            thumbnail,
+            is_playlist,
+            available_heights: vec![360, 480, 720, 1080],
+            video_count,
+            entries,
+        })
+    }
+
+    pub fn start_download(
+        &self,
+        req: DownloadRequest,
+        on_event: Arc<dyn Fn(DownloadEvent) + Send + Sync>,
+    ) -> Result<String, String> {
+        let ytdlp = self
+            .resolve_tool("yt-dlp")
+            .ok_or("yt-dlp is not installed yet.")?;
+        let ffmpeg = self
+            .resolve_tool("ffmpeg")
+            .ok_or("FFmpeg is not installed yet.")?;
+        let deno = self.resolve_tool("deno");
+
+        let base = PathBuf::from(&req.folder);
+        let destination = if let Some(ref pl) = req.playlist_title {
+            let safe: String = pl
+                .chars()
+                .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' })
+                .take(80)
+                .collect();
+            base.join(safe.trim())
+        } else {
+            base
+        };
+        fs::create_dir_all(&destination)
+            .map_err(|e| format!("Could not create download folder: {e}"))?;
+
+        let settings = self.settings();
+        if let Ok(mut c) = self.cancelled.lock() {
+            c.remove(&req.job_id);
+        }
+        if let Ok(mut p) = self.paused.lock() {
+            p.remove(&req.job_id);
+        }
+
+        let ctx = RunCtx {
+            ytdlp,
+            ffmpeg,
+            deno,
+            tools_dir: self.tools_dir(),
+            proxy: settings.proxy,
+            cookies_file: settings.cookies_file,
+            relax_ssl: Arc::clone(&self.relax_ssl),
+            children: Arc::clone(&self.children),
+            cancelled: Arc::clone(&self.cancelled),
+            paused: Arc::clone(&self.paused),
+            engine_stats: Arc::clone(&self.engine_stats),
+            engine_stats_path: self.data_dir.join("engine-stats.json"),
+        };
+
+        let dest_str = destination.to_string_lossy().into_owned();
+        std::thread::spawn(move || {
+            execute_smart_download(ctx, req, destination, on_event);
+        });
+        Ok(dest_str)
+    }
+
+    pub fn cancel_job(&self, job_id: &str) {
+        if let Ok(mut c) = self.cancelled.lock() {
+            c.insert(job_id.to_string());
+        }
+        if let Ok(mut guard) = self.children.lock() {
+            if let Some(mut child) = guard.remove(job_id) {
+                let _ = child.kill();
+            }
+        }
+    }
+
+    pub fn pause_job(&self, job_id: &str) {
+        if let Ok(mut p) = self.paused.lock() {
+            p.insert(job_id.to_string());
+        }
+        if let Ok(mut guard) = self.children.lock() {
+            if let Some(mut child) = guard.remove(job_id) {
+                let _ = child.kill();
+            }
+        }
+    }
+}

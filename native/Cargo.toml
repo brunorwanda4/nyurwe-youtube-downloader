@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/forest-core",
+    "crates/forest-gpui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+forest-core = { path = "crates/forest-core" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui-kit = { version = "=0.11.0", features = ["component"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+dirs = "6"
+url = "2"
+open = "5"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev.build-override]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "z"
+panic = "abort"
+strip = true

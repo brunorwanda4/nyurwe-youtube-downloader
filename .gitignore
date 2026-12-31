@@ -9,6 +9,7 @@ build/
 coverage/
 src-tauri/target/
 src-tauri/gen/
+native/target/
 
 # Generated code and compiled assets
 generated/
