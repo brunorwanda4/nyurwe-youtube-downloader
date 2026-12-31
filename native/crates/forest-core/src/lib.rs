@@ -127,6 +127,60 @@ impl ForestCore {
         }
     }
 
+    pub fn set_cookies_file(&self, path: Option<String>) -> Result<Option<String>, String> {
+        let normalized = match path {
+            Some(raw) if !raw.trim().is_empty() => {
+                let p = raw.trim().to_string();
+                if !Path::new(&p).is_file() {
+                    return Err("Selected cookies.txt file was not found on disk.".into());
+                }
+                repair_netscape_cookies_file(&p);
+                Some(p)
+            }
+            _ => None,
+        };
+        self.update_settings(|s| s.cookies_file = normalized.clone());
+        Ok(normalized)
+    }
+
+    /// Exports YouTube cookies from a local browser (`edge`, `chrome`, `firefox`, `brave`)
+    /// into the managed `youtube-cookies.txt` using `yt-dlp --cookies-from-browser`.
+    pub fn import_cookies_from_browser(&self, browser: &str) -> Result<String, String> {
+        let ytdlp = self
+            .resolve_tool("yt-dlp")
+            .ok_or("yt-dlp is not installed yet.")?;
+        let dest = self.data_dir.join("youtube-cookies.txt");
+        let dest_str = dest.to_string_lossy().into_owned();
+        let output = base_command(&ytdlp)
+            .args([
+                "--ignore-config",
+                "--cookies-from-browser",
+                browser,
+                "--cookies",
+                &dest_str,
+                "--skip-download",
+                "--no-playlist",
+                "--no-warnings",
+                "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+            ])
+            .output()
+            .map_err(|e| format!("Could not run yt-dlp: {e}"))?;
+
+        if !dest.is_file() || fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) < 64 {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let msg = stderr
+                .lines()
+                .map(str::trim)
+                .find(|l| l.starts_with("ERROR:"))
+                .unwrap_or("Could not read cookies from that browser. Close the browser or use Import cookies.txt.");
+            return Err(msg.to_string());
+        }
+
+        repair_netscape_cookies_file(&dest_str);
+        self.update_settings(|s| s.cookies_file = Some(dest_str.clone()));
+        Ok(dest_str)
+    }
+
     pub fn engine_stats(&self) -> Vec<EngineStatus> {
         self.engine_stats
             .lock()

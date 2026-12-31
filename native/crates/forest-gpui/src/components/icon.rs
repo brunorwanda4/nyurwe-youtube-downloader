@@ -34,6 +34,8 @@ pub enum AppIcon {
     ChevronDown,
     ChevronUp,
     PanelLeft,
+    Key,
+    Login,
 }
 
 impl AppIcon {
@@ -68,6 +70,8 @@ impl AppIcon {
             AppIcon::ChevronDown => "chevron-down",
             AppIcon::ChevronUp => "chevron-up",
             AppIcon::PanelLeft => "layout-sidebar",
+            AppIcon::Key => "key",
+            AppIcon::Login => "box-arrow-in-right",
         }
     }
 

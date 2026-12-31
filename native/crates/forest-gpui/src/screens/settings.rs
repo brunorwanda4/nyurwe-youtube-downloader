@@ -1,13 +1,17 @@
 use forest_core::models::format_speed;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{Context, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
 
 use crate::app::ForestRootView;
 use crate::common::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription,
-    CardHeader, CardTitle,
+    Alert, AlertDescription, AlertVariant, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant,
+    Card, CardContent, CardDescription, CardHeader, CardTitle,
 };
-use crate::components::icon::AppIcon;
+use crate::components::icon::{AppIcon, IconSize, IconTone, app_icon};
 use crate::theme::{FONT_FAMILY, SemanticTheme};
+
+const YOUTUBE_LOGIN_URL: &str =
+    "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com/";
 
 pub fn render_settings(
     view: &ForestRootView,
@@ -18,11 +22,12 @@ pub fn render_settings(
     let settings = view.model.core.settings();
     let folder = settings.download_folder.unwrap_or_default();
     let cookies = settings.cookies_file.unwrap_or_default();
+    let has_cookies = !cookies.is_empty();
     let engines = &view.model.engine_stats;
 
     div()
         .w_full()
-        .max_w(px(820.0))
+        .max_w(px(860.0))
         .mx_auto()
         .flex()
         .flex_col()
@@ -44,9 +49,21 @@ pub fn render_settings(
                     div()
                         .text_size(px(12.5))
                         .text_color(theme.text_muted)
-                        .child("Shared directly with Forest Download local tools, cookies, and smart engine rankings."),
+                        .child("Shared directly with Forest Download local tools, YouTube cookies, and smart engine rankings."),
                 ),
         )
+        .when_some(view.model.notice.clone(), |el, (ok, msg)| {
+            el.child(
+                Alert::new()
+                    .variant(if ok {
+                        AlertVariant::Default
+                    } else {
+                        AlertVariant::Destructive
+                    })
+                    .theme(theme)
+                    .child(AlertDescription::new(msg).theme(theme)),
+            )
+        })
         // Save location card
         .child(
             Card::new()
@@ -57,6 +74,7 @@ pub fn render_settings(
                     CardContent::new().child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(px(12.0))
@@ -70,15 +88,31 @@ pub fn render_settings(
                                     .child(folder.clone()),
                             )
                             .child(
-                                Button::new("open-save-dir")
-                                    .label("Open folder")
-                                    .variant(ButtonVariant::Secondary)
-                                    .size(ButtonSize::Sm)
-                                    .icon_start(AppIcon::Folder)
-                                    .theme(theme)
-                                    .on_click(move |_, _, _| {
-                                        let _ = open::that(&folder);
-                                    }),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Button::new("open-save-dir")
+                                            .label("Open")
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ButtonSize::Sm)
+                                            .icon_start(AppIcon::Folder)
+                                            .theme(theme)
+                                            .on_click(move |_, _, _| {
+                                                let _ = open::that(&folder);
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("change-save-dir")
+                                            .label("Change folder")
+                                            .variant(ButtonVariant::Secondary)
+                                            .size(ButtonSize::Sm)
+                                            .theme(theme)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.pick_download_folder(cx);
+                                            })),
+                                    ),
                             ),
                     ),
                 ),
@@ -144,26 +178,163 @@ pub fn render_settings(
                     ),
                 ),
         )
-        // YouTube cookies status card
+        // YouTube Account & Cookies card (Sign in + Sync from browser + Import file + Clear)
         .child(
             Card::new()
                 .sm()
                 .theme(theme)
-                .child(CardHeader::new().child(CardTitle::new("YouTube cookies").theme(theme)))
+                .child(
+                    CardHeader::new()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(app_icon(
+                                            AppIcon::Key,
+                                            IconSize::Sm,
+                                            IconTone::Brand,
+                                            theme,
+                                        ))
+                                        .child(
+                                            CardTitle::new("YouTube account & cookies")
+                                                .theme(theme),
+                                        )
+                                        .when(has_cookies, |d| {
+                                            d.child(
+                                                Badge::new("Connected")
+                                                    .variant(BadgeVariant::Secondary)
+                                                    .theme(theme),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            Button::new("yt-signin-btn")
+                                                .label(if has_cookies {
+                                                    "Re-authenticate"
+                                                } else {
+                                                    "Sign in to YouTube"
+                                                })
+                                                .variant(ButtonVariant::Default)
+                                                .size(ButtonSize::Sm)
+                                                .icon_start(AppIcon::Login)
+                                                .theme(theme)
+                                                .on_click(|_, _, _| {
+                                                    let _ = open::that(YOUTUBE_LOGIN_URL);
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("yt-pick-cookies")
+                                                .label(if has_cookies {
+                                                    "Change file"
+                                                } else {
+                                                    "Import cookies.txt"
+                                                })
+                                                .variant(ButtonVariant::Secondary)
+                                                .size(ButtonSize::Sm)
+                                                .icon_start(AppIcon::Folder)
+                                                .theme(theme)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.pick_cookies_file(cx);
+                                                })),
+                                        )
+                                        .when(has_cookies, |d| {
+                                            d.child(
+                                                Button::new("yt-clear-cookies")
+                                                    .label("Clear")
+                                                    .variant(ButtonVariant::Ghost)
+                                                    .size(ButtonSize::Sm)
+                                                    .icon_start(AppIcon::Trash)
+                                                    .theme(theme)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.clear_cookies_file(cx);
+                                                    })),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(
+                            CardDescription::new(
+                                "Sign in to YouTube in your browser, then click Sync below (or import an exported cookies.txt) to bypass bot verification across all 4 engines.",
+                            )
+                            .theme(theme),
+                        ),
+                )
                 .child(
                     CardContent::new().child(
                         div()
-                            .text_size(px(12.5))
-                            .text_color(if cookies.is_empty() {
-                                theme.text_muted
-                            } else {
-                                theme.income_color
-                            })
-                            .child(if cookies.is_empty() {
-                                "No youtube-cookies.txt configured yet.".to_string()
-                            } else {
-                                format!("Connected: {cookies}")
-                            }),
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            // Active cookies file status pill
+                            .child(
+                                div()
+                                    .rounded(px(8.0))
+                                    .bg(theme.bg_canvas.opacity(0.65))
+                                    .border_1()
+                                    .border_color(theme.border_subtle)
+                                    .px(px(12.0))
+                                    .py(px(8.0))
+                                    .text_size(px(12.0))
+                                    .text_color(if has_cookies {
+                                        theme.income_color
+                                    } else {
+                                        theme.text_muted
+                                    })
+                                    .truncate()
+                                    .child(if has_cookies {
+                                        format!("Active cookies: {cookies}")
+                                    } else {
+                                        "Not signed in yet — click Sign in to YouTube or Sync from a browser below.".to_string()
+                                    }),
+                            )
+                            // One-click browser sync row
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(theme.text_muted)
+                                            .child("One-click sync from browser:"),
+                                    )
+                                    .children(
+                                        [
+                                            ("edge", "Edge"),
+                                            ("chrome", "Chrome"),
+                                            ("firefox", "Firefox"),
+                                            ("brave", "Brave"),
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(i, (id, label))| {
+                                            Button::new(("sync-br", i))
+                                                .label(format!("Sync {label}"))
+                                                .variant(ButtonVariant::Outline)
+                                                .size(ButtonSize::Xs)
+                                                .theme(theme)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.sync_cookies_from_browser(id, cx);
+                                                }))
+                                        }),
+                                    ),
+                            ),
                     ),
                 ),
         )

@@ -97,6 +97,7 @@ pub enum CoreMessage {
     },
     HistoryThumbnailsUpdated(Vec<(String, String)>),
     JobThumbnailsUpdated(Vec<(String, String)>),
+    CookiesSynced(Result<String, String>),
 }
 
 pub struct AppModel {

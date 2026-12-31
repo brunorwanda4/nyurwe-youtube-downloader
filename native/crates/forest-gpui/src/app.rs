@@ -217,6 +217,17 @@ impl ForestRootView {
                         }
                     }
                 }
+                CoreMessage::CookiesSynced(res) => match res {
+                    Ok(path) => {
+                        self.model.notice = Some((
+                            true,
+                            format!("Signed in! YouTube cookies saved to {path}"),
+                        ));
+                    }
+                    Err(err) => {
+                        self.model.notice = Some((false, err));
+                    }
+                },
             }
         }
         changed
@@ -831,6 +842,57 @@ impl ForestRootView {
             ));
             self.model.route = AppRoute::Downloads;
         }
+        cx.notify();
+    }
+
+    pub fn pick_download_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+            let path_str = folder.to_string_lossy().into_owned();
+            self.model
+                .core
+                .update_settings(|s| s.download_folder = Some(path_str.clone()));
+            self.model.notice = Some((true, format!("Save location updated to {path_str}")));
+            cx.notify();
+        }
+    }
+
+    pub fn pick_cookies_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(file) = rfd::FileDialog::new()
+            .add_filter("Netscape Cookies", &["txt"])
+            .pick_file()
+        {
+            let path_str = file.to_string_lossy().into_owned();
+            match self.model.core.set_cookies_file(Some(path_str)) {
+                Ok(Some(saved)) => {
+                    self.model.notice = Some((
+                        true,
+                        format!("Loaded YouTube cookies from {saved} for all 4 engines."),
+                    ));
+                }
+                Ok(None) => {}
+                Err(err) => self.model.notice = Some((false, err)),
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn clear_cookies_file(&mut self, cx: &mut Context<Self>) {
+        let _ = self.model.core.set_cookies_file(None);
+        self.model.notice = Some((true, "YouTube cookies cleared.".into()));
+        cx.notify();
+    }
+
+    pub fn sync_cookies_from_browser(&mut self, browser: &'static str, cx: &mut Context<Self>) {
+        self.model.notice = Some((
+            true,
+            format!("Syncing YouTube login cookies from {browser}…"),
+        ));
+        let core = self.model.core.clone();
+        let tx = self.model.tx.clone();
+        std::thread::spawn(move || {
+            let res = core.import_cookies_from_browser(browser);
+            let _ = tx.send(CoreMessage::CookiesSynced(res));
+        });
         cx.notify();
     }
 
