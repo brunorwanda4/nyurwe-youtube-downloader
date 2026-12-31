@@ -33,6 +33,7 @@ pub enum AppIcon {
     Refresh,
     ChevronDown,
     ChevronUp,
+    PanelLeft,
 }
 
 impl AppIcon {
@@ -66,6 +67,7 @@ impl AppIcon {
             AppIcon::Refresh => "arrow-clockwise",
             AppIcon::ChevronDown => "chevron-down",
             AppIcon::ChevronUp => "chevron-up",
+            AppIcon::PanelLeft => "layout-sidebar",
         }
     }
 

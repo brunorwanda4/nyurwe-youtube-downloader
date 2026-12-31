@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 use crate::common::scroll_area::ScrollbarMode;
+use crate::common::sidebar::{SidebarContextState, SidebarInset, SidebarProvider};
 use crate::common::{InputState, ScrollArea};
 use crate::components::job_card::JobAction;
 use crate::components::sidebar::{SidebarProps, render_sidebar};
@@ -24,6 +25,7 @@ use crate::theme::SemanticTheme;
 pub struct ForestRootView {
     pub model: AppModel,
     pub theme: SemanticTheme,
+    pub sidebar_state: Entity<SidebarContextState>,
     pub scroll_handle: ScrollHandle,
     pub url_input: Entity<InputState>,
     pub download_search_input: Entity<InputState>,
@@ -131,9 +133,12 @@ impl ForestRootView {
             });
         }
 
+        let sidebar_state = cx.new(|_| SidebarContextState::new(true));
+
         Self {
             model,
             theme: SemanticTheme::forest_dark(),
+            sidebar_state,
             scroll_handle: ScrollHandle::new(),
             url_input,
             download_search_input,
@@ -831,6 +836,7 @@ impl Render for ForestRootView {
             active_downloads: self.model.active_download_count(),
             playlist_count: self.model.playlists.len(),
             primary_engine: self.model.primary_engine_name(),
+            state: self.sidebar_state.clone(),
         };
 
         let view_handle = cx.entity().clone();
@@ -852,28 +858,40 @@ impl Render for ForestRootView {
             AppRoute::Settings => render_settings(self, &theme, window, cx).into_any_element(),
         };
 
-        div()
+        SidebarProvider::new("forest-sidebar")
+            .state(&self.sidebar_state)
+            .theme(&theme)
             .size_full()
-            .flex()
             .bg(theme.bg_canvas)
             .text_color(theme.text_primary)
-            .child(render_sidebar(sidebar_props, &theme, move |route, _, _, cx| {
-                view_handle.update(cx, |this, cx| {
-                    this.model.route = route;
-                    this.model.notice = None;
-                    cx.notify();
-                });
-            }))
+            .child(render_sidebar(
+                sidebar_props,
+                &theme,
+                cx,
+                move |route, _, _, cx| {
+                    view_handle.update(cx, |this, cx| {
+                        this.model.route = route;
+                        this.model.notice = None;
+                        cx.notify();
+                    });
+                },
+            ))
             .child(
-                ScrollArea::new("main-scroll")
-                    .vertical()
-                    .track_scroll(&self.scroll_handle)
-                    .scrollbar_mode(ScrollbarMode::Always)
+                SidebarInset::new()
                     .theme(&theme)
-                    .flex_1()
-                    .min_w_0()
+                    .bg(theme.bg_canvas)
                     .h_full()
-                    .child(div().w_full().p(px(28.0)).child(content)),
+                    .child(
+                        ScrollArea::new("main-scroll")
+                            .vertical()
+                            .track_scroll(&self.scroll_handle)
+                            .scrollbar_mode(ScrollbarMode::Always)
+                            .theme(&theme)
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(div().w_full().p(px(28.0)).child(content)),
+                    ),
             )
     }
 }
