@@ -1,0 +1,587 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use forest_core::models::{
+    DownloadEvent, DownloadRequest, HistoryItem, JobStatus, PlaylistTrack, extract_video_id, now_ms,
+};
+use gpui_kit::{
+    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+
+use crate::common::InputState;
+use crate::components::job_card::JobAction;
+use crate::components::sidebar::{SidebarProps, render_sidebar};
+use crate::screens::{
+    downloads::render_downloads, history::render_history, home::render_home,
+    playlists::render_playlists, settings::render_settings,
+};
+use crate::state::{AppModel, AppRoute, CoreMessage, UiJob};
+use crate::theme::SemanticTheme;
+
+pub struct ForestRootView {
+    pub model: AppModel,
+    pub theme: SemanticTheme,
+    pub url_input: Entity<InputState>,
+    pub download_search_input: Entity<InputState>,
+    pub new_playlist_input: Entity<InputState>,
+    pub add_to_playlist_input: Entity<InputState>,
+}
+
+impl ForestRootView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Paste a YouTube video, song, or playlist link…")
+        });
+        let download_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search downloads…")
+        });
+        let new_playlist_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("New playlist name (e.g. Road Trip Mix)…")
+        });
+        let add_to_playlist_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Paste YouTube song or playlist URL (duplicates skipped)…")
+        });
+
+        // Lightweight event pump: only notifies GPUI when core sends an event.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                let ok = this.update(cx, |view, cx| {
+                    if view.drain_core_messages() {
+                        cx.notify();
+                    }
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            model: AppModel::new(),
+            theme: SemanticTheme::forest_dark(),
+            url_input,
+            download_search_input,
+            new_playlist_input,
+            add_to_playlist_input,
+        }
+    }
+
+    fn drain_core_messages(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(msg) = self.model.rx.try_recv() {
+            changed = true;
+            match msg {
+                CoreMessage::Inspected(res) => {
+                    self.model.inspecting = false;
+                    match res {
+                        Ok(info) => {
+                            self.model.media = Some(info);
+                            self.model.notice = None;
+                        }
+                        Err(err) => {
+                            self.model.media = None;
+                            self.model.notice = Some((false, err));
+                        }
+                    }
+                }
+                CoreMessage::PlaylistUrlAdded { playlist_id, result } => match result {
+                    Ok((added, skipped, _, source_title)) => {
+                        self.model.playlists = self.model.core.playlists();
+                        self.model.selected_playlist_id = Some(playlist_id);
+                        let msg = if added == 0 {
+                            format!("All {skipped} songs from \"{source_title}\" are already in this playlist.")
+                        } else if skipped > 0 {
+                            format!("Added {added} new songs from \"{source_title}\" ({skipped} duplicates skipped).")
+                        } else {
+                            format!("Added {added} songs from \"{source_title}\".")
+                        };
+                        self.model.notice = Some((true, msg));
+                    }
+                    Err(err) => {
+                        self.model.notice = Some((false, err));
+                    }
+                },
+                CoreMessage::Download(ev) => self.apply_download_event(ev),
+            }
+        }
+        changed
+    }
+
+    fn apply_download_event(&mut self, ev: DownloadEvent) {
+        match ev {
+            DownloadEvent::EngineChanged {
+                job_id,
+                engine,
+                message,
+            } => {
+                if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.engine = Some(engine);
+                    job.status_text = message;
+                }
+            }
+            DownloadEvent::Progress {
+                job_id,
+                percent,
+                status_text,
+                downloaded_bytes,
+                total_bytes,
+                speed_bps,
+                eta_secs,
+            } => {
+                if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.percent = percent;
+                    if !status_text.is_empty() {
+                        job.status_text = status_text;
+                    }
+                    if downloaded_bytes.is_some() {
+                        job.downloaded_bytes = downloaded_bytes;
+                    }
+                    if total_bytes.is_some() {
+                        job.total_bytes = total_bytes;
+                    }
+                    job.speed_bps = speed_bps;
+                    job.eta_secs = eta_secs;
+                }
+            }
+            DownloadEvent::Done {
+                job_id,
+                engine,
+                folder,
+            } => {
+                if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.status = JobStatus::Success;
+                    job.percent = 100.0;
+                    job.engine = Some(engine.clone());
+                    job.folder = folder.clone();
+                    job.speed_bps = None;
+                    job.eta_secs = Some(0);
+                    let hist = HistoryItem {
+                        id: job.id.clone(),
+                        video_id: extract_video_id(&job.url),
+                        url: job.url.clone(),
+                        title: job.title.clone(),
+                        detail: job.detail.clone(),
+                        folder,
+                        status: JobStatus::Success,
+                        engine: Some(engine),
+                        updated_at_ms: now_ms(),
+                    };
+                    self.model.core.record_history(hist);
+                    self.model.history = self.model.core.history();
+                }
+                self.model.engine_stats = self.model.core.engine_stats();
+            }
+            DownloadEvent::Paused { job_id } => {
+                if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.status = JobStatus::Paused;
+                    job.speed_bps = None;
+                }
+            }
+            DownloadEvent::Cancelled { job_id } => {
+                if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.status = JobStatus::Cancelled;
+                    job.speed_bps = None;
+                }
+            }
+            DownloadEvent::Failed { job_id, error } => {
+                if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                    job.status = JobStatus::Error;
+                    job.error = Some(error);
+                    job.speed_bps = None;
+                }
+                self.model.engine_stats = self.model.core.engine_stats();
+            }
+        }
+    }
+
+    pub fn trigger_inspect(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.url_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            self.model.notice = Some((false, "Paste a YouTube link first.".into()));
+            cx.notify();
+            return;
+        }
+        self.model.inspecting = true;
+        self.model.notice = None;
+        let core = self.model.core.clone();
+        let tx = self.model.tx.clone();
+        std::thread::spawn(move || {
+            let res = core.inspect_url(&raw);
+            let _ = tx.send(CoreMessage::Inspected(res));
+        });
+        cx.notify();
+    }
+
+    pub fn start_current_download(&mut self, cx: &mut Context<Self>) {
+        let Some(media) = self.model.media.clone() else {
+            return;
+        };
+        let folder = self
+            .model
+            .core
+            .settings()
+            .download_folder
+            .unwrap_or_else(|| ".".into());
+
+        if media.is_playlist && !media.entries.is_empty() {
+            for (idx, entry) in media.entries.iter().enumerate() {
+                self.queue_single_download(
+                    entry.title.clone(),
+                    entry.url.clone(),
+                    folder.clone(),
+                    Some(media.title.clone()),
+                    Some((idx + 1) as u32),
+                );
+            }
+        } else {
+            self.queue_single_download(media.title, media.url, folder, None, None);
+        }
+        self.model.route = AppRoute::Downloads;
+        cx.notify();
+    }
+
+    fn queue_single_download(
+        &mut self,
+        title: String,
+        url: String,
+        folder: String,
+        playlist_title: Option<String>,
+        item_index: Option<u32>,
+    ) {
+        let seq = self.model.next_seq;
+        self.model.next_seq += 1;
+        let job_id = format!("job-{}-{}", now_ms(), seq);
+        let detail = if self.model.mode == "audio" {
+            format!("Audio · {}", self.model.audio_format.to_uppercase())
+        } else {
+            format!("Video · {}", self.model.quality)
+        };
+
+        self.model.jobs.insert(
+            0,
+            UiJob {
+                seq,
+                id: job_id.clone(),
+                title: title.clone(),
+                detail,
+                url: url.clone(),
+                folder: folder.clone(),
+                status: JobStatus::Running,
+                percent: 0.0,
+                status_text: "Starting…".into(),
+                engine: Some(self.model.primary_engine_name()),
+                downloaded_bytes: None,
+                total_bytes: None,
+                speed_bps: None,
+                eta_secs: None,
+                error: None,
+            },
+        );
+
+        let tx = self.model.tx.clone();
+        let cb: Arc<dyn Fn(DownloadEvent) + Send + Sync> = Arc::new(move |ev| {
+            let _ = tx.send(CoreMessage::Download(ev));
+        });
+
+        let req = DownloadRequest {
+            job_id: job_id.clone(),
+            url,
+            title,
+            mode: self.model.mode.clone(),
+            quality: self.model.quality.clone(),
+            audio_format: self.model.audio_format.clone(),
+            folder,
+            playlist_title,
+            item_index,
+        };
+
+        if let Err(err) = self.model.core.start_download(req, cb) {
+            if let Some(j) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
+                j.status = JobStatus::Error;
+                j.error = Some(err);
+            }
+        }
+    }
+
+    pub fn assign_inspected_to_playlist(&mut self, cx: &mut Context<Self>) {
+        let Some(media) = self.model.media.clone() else {
+            return;
+        };
+        let tracks: Vec<PlaylistTrack> = if media.is_playlist && !media.entries.is_empty() {
+            media.entries
+        } else {
+            vec![PlaylistTrack {
+                id: media.video_id,
+                url: media.url,
+                title: media.title.clone(),
+                channel: media.channel,
+                duration: media.duration,
+                thumbnail: media.thumbnail,
+            }]
+        };
+
+        if let Some(first_pl) = self.model.playlists.first().cloned() {
+            let (added, skipped, _) = self
+                .model
+                .core
+                .add_tracks_to_playlist(&first_pl.id, &tracks);
+            self.model.playlists = self.model.core.playlists();
+            self.model.notice = Some((
+                true,
+                if added == 0 {
+                    format!("Already in \"{}\" ({skipped} skipped).", first_pl.title)
+                } else {
+                    format!("Added {added} to \"{}\" ({skipped} duplicates skipped).", first_pl.title)
+                },
+            ));
+        } else {
+            let pl = self.model.core.create_playlist(
+                media.title,
+                self.model.mode.clone(),
+                self.model.audio_format.clone(),
+                self.model.quality.clone(),
+                tracks,
+            );
+            self.model.playlists = self.model.core.playlists();
+            self.model.notice = Some((true, format!("Created playlist \"{}\".", pl.title)));
+        }
+        cx.notify();
+    }
+
+    pub fn create_playlist_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.new_playlist_input.read(cx).value().trim().to_string();
+        if title.is_empty() {
+            self.model.notice = Some((false, "Enter a playlist name first.".into()));
+            cx.notify();
+            return;
+        }
+        let pl = self.model.core.create_playlist(
+            title,
+            "audio".into(),
+            "mp3".into(),
+            "best".into(),
+            Vec::new(),
+        );
+        self.model.playlists = self.model.core.playlists();
+        self.model.selected_playlist_id = Some(pl.id);
+        self.new_playlist_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.model.notice = Some((true, format!("Created playlist \"{}\".", pl.title)));
+        cx.notify();
+    }
+
+    pub fn add_url_to_selected_playlist(
+        &mut self,
+        playlist_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self.add_to_playlist_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        self.add_to_playlist_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.model.notice = Some((true, "Inspecting link and checking duplicates…".into()));
+
+        let core = self.model.core.clone();
+        let pid = playlist_id.to_string();
+        let tx = self.model.tx.clone();
+        std::thread::spawn(move || {
+            let result = core.inspect_url(&raw).map(|info| {
+                let tracks = if info.is_playlist && !info.entries.is_empty() {
+                    info.entries
+                } else {
+                    vec![PlaylistTrack {
+                        id: info.video_id,
+                        url: info.url,
+                        title: info.title.clone(),
+                        channel: info.channel,
+                        duration: info.duration,
+                        thumbnail: info.thumbnail,
+                    }]
+                };
+                let (added, skipped, total) = core.add_tracks_to_playlist(&pid, &tracks);
+                (added, skipped, total, info.title)
+            });
+            let _ = tx.send(CoreMessage::PlaylistUrlAdded {
+                playlist_id: pid,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    pub fn combine_selected_playlists(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw_title = self.new_playlist_input.read(cx).value().trim().to_string();
+        let title = if raw_title.is_empty() {
+            "Combined Playlist".into()
+        } else {
+            raw_title
+        };
+        let (created, total, skipped) = self.model.core.combine_playlists(
+            &self.model.combine_selected,
+            title,
+            "audio".into(),
+        );
+        self.model.combine_selected.clear();
+        self.model.playlists = self.model.core.playlists();
+        self.model.selected_playlist_id = Some(created.id);
+        self.new_playlist_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.model.notice = Some((
+            true,
+            format!(
+                "Combined into \"{}\" with {total} unique songs ({skipped} duplicates skipped).",
+                created.title
+            ),
+        ));
+        cx.notify();
+    }
+
+    pub fn download_playlist_missing(&mut self, playlist_id: &str, cx: &mut Context<Self>) {
+        let Some(pl) = self
+            .model
+            .playlists
+            .iter()
+            .find(|p| p.id == playlist_id)
+            .cloned()
+        else {
+            return;
+        };
+
+        let mut already_done: HashSet<String> = HashSet::new();
+        for h in &self.model.history {
+            if h.status == JobStatus::Success && !h.video_id.is_empty() {
+                already_done.insert(h.video_id.clone());
+            }
+        }
+        for j in &self.model.jobs {
+            if matches!(j.status, JobStatus::Running | JobStatus::Success) {
+                let vid = extract_video_id(&j.url);
+                if !vid.is_empty() {
+                    already_done.insert(vid);
+                }
+            }
+        }
+
+        let folder = self
+            .model
+            .core
+            .settings()
+            .download_folder
+            .unwrap_or_else(|| ".".into());
+        self.model.mode = pl.mode.clone();
+        self.model.audio_format = pl.audio_format.clone();
+        self.model.quality = pl.quality.clone();
+
+        let mut queued = 0_usize;
+        let mut skipped = 0_usize;
+        for (idx, track) in pl.tracks.iter().enumerate() {
+            if !track.id.is_empty() && already_done.contains(&track.id) {
+                skipped += 1;
+                continue;
+            }
+            self.queue_single_download(
+                track.title.clone(),
+                track.url.clone(),
+                folder.clone(),
+                Some(pl.title.clone()),
+                Some((idx + 1) as u32),
+            );
+            queued += 1;
+        }
+
+        if queued == 0 {
+            self.model.notice = Some((
+                true,
+                format!("All {skipped} songs in \"{}\" are already downloaded!", pl.title),
+            ));
+        } else {
+            self.model.notice = Some((
+                true,
+                format!("Downloading {queued} new songs ({skipped} already downloaded skipped)."),
+            ));
+            self.model.route = AppRoute::Downloads;
+        }
+        cx.notify();
+    }
+
+    pub fn handle_job_action(&mut self, job_id: &str, action: JobAction, cx: &mut Context<Self>) {
+        match action {
+            JobAction::Pause => self.model.core.pause_job(job_id),
+            JobAction::Cancel => self.model.core.cancel_job(job_id),
+            JobAction::OpenFolder => {
+                if let Some(job) = self.model.jobs.iter().find(|j| j.id == job_id) {
+                    let _ = open::that(&job.folder);
+                }
+            }
+            JobAction::Remove => {
+                self.model.jobs.retain(|j| j.id != job_id);
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Render for ForestRootView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let sidebar_props = SidebarProps {
+            active: self.model.route,
+            active_downloads: self.model.active_download_count(),
+            playlist_count: self.model.playlists.len(),
+            primary_engine: self.model.primary_engine_name(),
+        };
+
+        let view_handle = cx.entity().clone();
+        let content = match self.model.route {
+            AppRoute::Home => {
+                let input = self.url_input.clone();
+                render_home(self, &input, &theme, window, cx).into_any_element()
+            }
+            AppRoute::Downloads => {
+                let search = self.download_search_input.clone();
+                render_downloads(self, &search, &theme, window, cx).into_any_element()
+            }
+            AppRoute::History => render_history(self, &theme, window, cx).into_any_element(),
+            AppRoute::Playlists => {
+                let new_in = self.new_playlist_input.clone();
+                let add_in = self.add_to_playlist_input.clone();
+                render_playlists(self, &new_in, &add_in, &theme, window, cx).into_any_element()
+            }
+            AppRoute::Settings => render_settings(self, &theme, window, cx).into_any_element(),
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .bg(theme.bg_canvas)
+            .text_color(theme.text_primary)
+            .child(render_sidebar(sidebar_props, &theme, move |route, _, _, cx| {
+                view_handle.update(cx, |this, cx| {
+                    this.model.route = route;
+                    this.model.notice = None;
+                    cx.notify();
+                });
+            }))
+            .child(
+                div()
+                    .id("main-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .p(px(28.0))
+                    .child(content),
+            )
+    }
+}
