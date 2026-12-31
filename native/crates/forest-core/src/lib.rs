@@ -541,6 +541,19 @@ impl ForestCore {
         }
     }
 
+    pub fn cached_thumbnail_path(&self, video_id: &str) -> Option<String> {
+        let safe_id: String = video_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(32)
+            .collect();
+        if safe_id.is_empty() {
+            return None;
+        }
+        let dest = self.data_dir.join("thumb-cache").join(format!("{safe_id}.jpg"));
+        dest.is_file().then(|| dest.to_string_lossy().into_owned())
+    }
+
     pub fn cache_thumbnail(&self, video_id: &str, remote_url: &str) -> Option<String> {
         let safe_id: String = video_id
             .chars()

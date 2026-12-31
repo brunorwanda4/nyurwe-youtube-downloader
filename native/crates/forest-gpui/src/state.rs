@@ -50,6 +50,7 @@ pub enum CoreMessage {
         playlist_id: String,
         result: Result<(usize, usize, usize, String), String>,
     },
+    HistoryThumbnailsUpdated(Vec<(String, String)>),
 }
 
 pub struct AppModel {

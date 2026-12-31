@@ -66,8 +66,36 @@ impl ForestRootView {
         })
         .detach();
 
+        let mut model = AppModel::new();
+        // Hydrate any already-cached thumbnails for existing history items immediately.
+        let mut missing_history_thumbs: Vec<(String, String)> = Vec::new();
+        for item in &mut model.history {
+            if item.thumbnail_path.is_none() && !item.video_id.is_empty() {
+                if let Some(cached) = model.core.cached_thumbnail_path(&item.video_id) {
+                    item.thumbnail_path = Some(cached);
+                } else {
+                    missing_history_thumbs.push((item.id.clone(), item.video_id.clone()));
+                }
+            }
+        }
+        if !missing_history_thumbs.is_empty() {
+            let core_bg = model.core.clone();
+            let tx_bg = model.tx.clone();
+            std::thread::spawn(move || {
+                let mut resolved = Vec::new();
+                for (id, vid) in missing_history_thumbs.into_iter().take(40) {
+                    if let Some(path) = core_bg.cache_thumbnail(&vid, "") {
+                        resolved.push((id, path));
+                    }
+                }
+                if !resolved.is_empty() {
+                    let _ = tx_bg.send(CoreMessage::HistoryThumbnailsUpdated(resolved));
+                }
+            });
+        }
+
         Self {
-            model: AppModel::new(),
+            model,
             theme: SemanticTheme::forest_dark(),
             scroll_handle: ScrollHandle::new(),
             url_input,
@@ -113,6 +141,13 @@ impl ForestRootView {
                     }
                 },
                 CoreMessage::Download(ev) => self.apply_download_event(ev),
+                CoreMessage::HistoryThumbnailsUpdated(pairs) => {
+                    for (id, path) in pairs {
+                        if let Some(item) = self.model.history.iter_mut().find(|h| h.id == id) {
+                            item.thumbnail_path = Some(path);
+                        }
+                    }
+                }
             }
         }
         changed
@@ -166,19 +201,39 @@ impl ForestRootView {
                     job.folder = folder.clone();
                     job.speed_bps = None;
                     job.eta_secs = Some(0);
+                    let vid = extract_video_id(&job.url);
+                    let thumb_path = self
+                        .model
+                        .core
+                        .cached_thumbnail_path(&vid)
+                        .or_else(|| job.thumbnail_path.clone());
+                    let hist_id = job.id.clone();
                     let hist = HistoryItem {
-                        id: job.id.clone(),
-                        video_id: extract_video_id(&job.url),
+                        id: hist_id.clone(),
+                        video_id: vid.clone(),
                         url: job.url.clone(),
                         title: job.title.clone(),
                         detail: job.detail.clone(),
                         folder,
+                        thumbnail_path: thumb_path.clone(),
                         status: JobStatus::Success,
                         engine: Some(engine),
                         updated_at_ms: now_ms(),
                     };
                     self.model.core.record_history(hist);
                     self.model.history = self.model.core.history();
+                    // Fetch this track's own unique thumbnail in background if not cached yet.
+                    if thumb_path.is_none() && !vid.is_empty() {
+                        let core_bg = self.model.core.clone();
+                        let tx_bg = self.model.tx.clone();
+                        std::thread::spawn(move || {
+                            if let Some(path) = core_bg.cache_thumbnail(&vid, "") {
+                                let _ = tx_bg.send(CoreMessage::HistoryThumbnailsUpdated(vec![(
+                                    hist_id, path,
+                                )]));
+                            }
+                        });
+                    }
                 }
                 self.model.engine_stats = self.model.core.engine_stats();
                 self.pump_queue();

@@ -197,6 +197,8 @@ pub struct HistoryItem {
     pub title: String,
     pub detail: String,
     pub folder: String,
+    #[serde(default)]
+    pub thumbnail_path: Option<String>,
     pub status: JobStatus,
     pub engine: Option<String>,
     pub updated_at_ms: u64,
