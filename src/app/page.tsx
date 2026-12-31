@@ -44,6 +44,7 @@ export default function Home() {
     onSkipItem: app.skipItem,
     onRetryFailed: app.retryFailedItems,
     onOpenSettings: () => app.setActiveView("settings"),
+    onSignInYoutube: app.signInToYoutube,
     setupNeeded: app.missingTools,
     onSetup: app.setupTools,
     settingUp: app.settingUp,
@@ -334,7 +335,15 @@ export default function Home() {
                         : "Optional exported Netscape cookies.txt when YouTube asks for sign-in verification"}
                     </small>
                   </p>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      type="button"
+                      onClick={app.signInToYoutube}
+                      disabled={!app.desktop}
+                    >
+                      Sign in to YouTube
+                    </Button>
                     <Button
                       variant="secondary"
                       size="sm"

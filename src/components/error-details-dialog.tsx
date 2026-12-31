@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   KeyRound,
+  LogIn,
   RotateCcw,
   Terminal,
   X,
@@ -54,10 +55,12 @@ export function ErrorDetailsDialog({
   target,
   onClose,
   onOpenSettings,
+  onSignInYoutube,
 }: {
   target: ErrorDialogTarget | null;
   onClose: () => void;
   onOpenSettings?: () => void;
+  onSignInYoutube?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -191,27 +194,42 @@ export function ErrorDetailsDialog({
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/[0.08] px-3.5 py-3 text-xs">
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="font-semibold text-[#fff1c3]">
-                  Tip: YouTube may require sign-in cookies on this network
+                  Tip: YouTube asked for sign-in verification on this network
                 </p>
                 <p className="text-[11.5px] text-muted-foreground">
-                  Export a Netscape <code className="text-foreground/90">cookies.txt</code> file
-                  from your browser and select it in Settings so all 4 engines can authenticate.
+                  Sign in to your YouTube account directly in the app, or choose an exported{" "}
+                  <code className="text-foreground/90">cookies.txt</code> file in Settings so all 4
+                  engines can authenticate.
                 </p>
               </div>
-              {onOpenSettings && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenSettings();
-                  }}
-                >
-                  <KeyRound size={13} />
-                  Open Settings
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {onSignInYoutube && (
+                  <Button
+                    size="sm"
+                    type="button"
+                    onClick={() => {
+                      onSignInYoutube();
+                    }}
+                  >
+                    <LogIn size={13} />
+                    Sign in to YouTube
+                  </Button>
+                )}
+                {onOpenSettings && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSettings();
+                    }}
+                  >
+                    <KeyRound size={13} />
+                    Open Settings
+                  </Button>
+                )}
+              </div>
             </div>
           )}
         </div>

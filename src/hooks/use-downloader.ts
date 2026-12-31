@@ -112,8 +112,18 @@ export function useDownloader() {
     const setupStop = listen<{ text: string }>("setup-progress", ({ payload }) =>
       setSetupText(payload.text),
     );
+    const cookiesStop = listen<string>("youtube-cookies-updated", ({ payload }) => {
+      if (!payload) return;
+      setCookiesFile(payload);
+      inspectCache.current.clear();
+      setCookiesNotice({
+        kind: "saved",
+        text: "Signed in to YouTube! Cookies are active for all 4 download engines.",
+      });
+    });
     return () => {
       setupStop.then((stopListening) => stopListening());
+      cookiesStop.then((stopListening) => stopListening());
     };
   }, [desktop]);
 
@@ -520,6 +530,16 @@ export function useDownloader() {
     }
   }
 
+  async function signInToYoutube() {
+    if (!desktop) return;
+    setCookiesNotice(null);
+    try {
+      await invoke("open_youtube_login");
+    } catch (reason) {
+      setCookiesNotice({ kind: "error", text: String(reason) });
+    }
+  }
+
   async function setupTools() {
     setSettingUp(true);
     setSetupText("Preparing the download engine…");
@@ -677,6 +697,7 @@ export function useDownloader() {
     cookiesNotice,
     pickCookiesFile,
     clearCookiesFile,
+    signInToYoutube,
     tools,
     missingTools,
     settingUp,

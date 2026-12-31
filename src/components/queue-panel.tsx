@@ -14,6 +14,7 @@ import {
   HardDrive,
   Layers,
   LoaderCircle,
+  LogIn,
   Pause,
   Play,
   RotateCcw,
@@ -54,6 +55,7 @@ type QueueItemProps = {
   onPauseItem: (jobId: string, itemIndex: number) => void;
   onSkipItem: (jobId: string, itemIndex: number) => void;
   onRetryFailed?: (jobId: string) => void;
+  onSignInYoutube?: () => void;
   onInspectError: (target: ErrorDialogTarget) => void;
 };
 
@@ -335,6 +337,7 @@ function QueueItem({
   onPauseItem,
   onSkipItem,
   onRetryFailed,
+  onSignInYoutube,
   onInspectError,
 }: QueueItemProps) {
   const [filter, setFilter] = useState<ItemFilter>("all");
@@ -359,6 +362,19 @@ function QueueItem({
       else waitingCount += 1;
     }
     return { activeCount, doneCount, failedCount, skippedCount, waitingCount };
+  }, [job.items]);
+
+  const hasAuthFailure = useMemo(() => {
+    return job.items.some((item) => {
+      if (item.state !== "failed") return false;
+      const text = `${item.error ?? ""} ${item.rawError ?? ""}`.toLowerCase();
+      return (
+        text.includes("sign in") ||
+        text.includes("not a bot") ||
+        text.includes("cookies") ||
+        text.includes("403")
+      );
+    });
   }, [job.items]);
 
   const filteredItems = useMemo(() => {
@@ -609,6 +625,17 @@ function QueueItem({
                     Retry failed ({counts.failedCount})
                   </button>
                 )}
+
+                {hasAuthFailure && onSignInYoutube && (
+                  <button
+                    type="button"
+                    onClick={onSignInYoutube}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-warning/40 bg-warning/15 px-2.5 py-1 text-[11px] font-semibold text-[#f6dc9b] transition-colors hover:bg-warning/25"
+                  >
+                    <LogIn size={11.5} />
+                    Sign in to YouTube
+                  </button>
+                )}
               </div>
 
               {total > 6 && (
@@ -677,6 +704,7 @@ type QueuePanelProps = {
   onSkipItem: (jobId: string, itemIndex: number) => void;
   onRetryFailed?: (jobId: string) => void;
   onOpenSettings?: () => void;
+  onSignInYoutube?: () => void;
   setupNeeded: boolean;
   onSetup: () => void;
   settingUp: boolean;
@@ -764,6 +792,7 @@ export function QueuePanel(props: QueuePanelProps) {
               onPauseItem={props.onPauseItem}
               onSkipItem={props.onSkipItem}
               onRetryFailed={props.onRetryFailed}
+              onSignInYoutube={props.onSignInYoutube}
               onInspectError={setErrorTarget}
             />
           ))}
@@ -782,6 +811,7 @@ export function QueuePanel(props: QueuePanelProps) {
         target={errorTarget}
         onClose={() => setErrorTarget(null)}
         onOpenSettings={props.onOpenSettings}
+        onSignInYoutube={props.onSignInYoutube}
       />
     </div>
   );
