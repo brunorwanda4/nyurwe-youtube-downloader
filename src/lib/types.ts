@@ -20,6 +20,11 @@ export type MediaInfo = {
   thumbnail: string;
   isPlaylist: boolean;
   availableHeights: number[];
+  videoCount: number;
+  totalDuration: number;
+  viewCount?: number;
+  uploadDate?: string;
+  formatSizes: Record<string, number>;
 };
 export type PlaylistRecord = {
   id: string;

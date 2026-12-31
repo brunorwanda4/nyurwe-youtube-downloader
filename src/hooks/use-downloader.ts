@@ -16,7 +16,7 @@ import {
   VideoQuality,
   View,
 } from "@/src/lib/types";
-import { youtubeLink } from "@/src/lib/youtube";
+import { AppError, parseYoutubeError, validateYoutubeLink, youtubeLink } from "@/src/lib/youtube";
 import { JobMeta, useJobs } from "@/src/hooks/use-jobs";
 
 type PendingPlaylist = Omit<PlaylistRecord, "path" | "completedAt">;
@@ -34,12 +34,20 @@ export function useDownloader() {
   const [audioFormat, setAudioFormat] = useState<AudioFormat>("mp3");
   const [audioQuality, setAudioQuality] = useState<AudioQuality>("best");
   const [folder, setFolder] = useState("");
+  const [proxy, setProxy] = useState("");
+  const [proxyDraft, setProxyDraftState] = useState("");
+  const [proxySaving, setProxySaving] = useState(false);
+  const [proxyNotice, setProxyNotice] = useState<{ kind: "saved" | "error"; text: string } | null>(
+    null,
+  );
   const [tools, setTools] = useState<Tools | null>(null);
   const [settingUp, setSettingUp] = useState(false);
   const [setupText, setSetupText] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<AppError | null>(null);
+  const [inspectNonce, setInspectNonce] = useState(0);
   const [playlists, setPlaylists] = useState<PlaylistRecord[]>([]);
   const inspectSequence = useRef(0);
+  const inspectCache = useRef<Map<string, MediaInfo>>(new Map());
   // Playlist jobs waiting to be saved to the library once they finish.
   const pendingPlaylists = useRef<Map<string, PendingPlaylist>>(new Map());
   const queue = useJobs();
@@ -48,9 +56,8 @@ export function useDownloader() {
     const inDesktop = isTauri();
     setDesktop(inDesktop);
     let active = true;
-    const minimumScene = new Promise<void>((resolve) => window.setTimeout(resolve, 500));
     if (!inDesktop) {
-      minimumScene.then(() => active && setInitializing(false));
+      setInitializing(false);
       return () => {
         active = false;
       };
@@ -58,11 +65,13 @@ export function useDownloader() {
     Promise.all([
       invoke<string>("default_folder").catch(() => ""),
       invoke<Tools>("check_tools").catch(() => EMPTY_TOOLS),
-      minimumScene,
-    ]).then(([defaultFolder, installedTools]) => {
+      invoke<string>("get_proxy").catch(() => ""),
+    ]).then(([defaultFolder, installedTools, savedProxy]) => {
       if (!active) return;
       setFolder(defaultFolder);
       setTools(installedTools);
+      setProxy(savedProxy);
+      setProxyDraftState(savedProxy);
       setInitializing(false);
     });
     return () => {
@@ -113,9 +122,20 @@ export function useDownloader() {
   }, [queue.jobs]);
 
   useEffect(() => {
-    if (!youtubeLink(url)) {
+    const trimmed = url.trim();
+    const validation = validateYoutubeLink(trimmed);
+    if (!validation.valid) {
       setMedia(null);
       setInspecting(false);
+      if (validation.reason === "incomplete") {
+        setError(
+          parseYoutubeError(
+            "This YouTube link looks incomplete. Check that the full URL was copied.",
+          ),
+        );
+      } else {
+        setError(null);
+      }
       return;
     }
     if (!desktop) {
@@ -123,12 +143,23 @@ export function useDownloader() {
       setInspecting(false);
       return;
     }
+
+    const cached = inspectCache.current.get(trimmed);
+    if (cached) {
+      setError(null);
+      setInspecting(false);
+      setMedia(cached);
+      setKind(cached.isPlaylist ? "playlist" : "video");
+      return;
+    }
+
     const sequence = ++inspectSequence.current;
     setInspecting(true);
-    setError("");
+    setError(null);
     const timer = window.setTimeout(async () => {
       try {
-        const result = await invoke<MediaInfo>("inspect_url", { url });
+        const result = await invoke<MediaInfo>("inspect_url", { url: trimmed });
+        inspectCache.current.set(trimmed, result);
         if (sequence === inspectSequence.current) {
           setMedia(result);
           setKind(result.isPlaylist ? "playlist" : "video");
@@ -136,14 +167,14 @@ export function useDownloader() {
       } catch (reason) {
         if (sequence === inspectSequence.current) {
           setMedia(null);
-          setError(String(reason));
+          setError(parseYoutubeError(reason));
         }
       } finally {
         if (sequence === inspectSequence.current) setInspecting(false);
       }
-    }, 350);
+    }, 250);
     return () => window.clearTimeout(timer);
-  }, [url, desktop]);
+  }, [url, desktop, inspectNonce]);
 
   const selectedOption = useMemo(() => {
     if (kind === "audio") {
@@ -171,17 +202,59 @@ export function useDownloader() {
     setUrlState(value.trimStart());
     if (!value) {
       setMedia(null);
-      setError("");
+      setError(null);
     }
+  }
+
+  function clearError() {
+    setError(null);
+  }
+
+  function retryInspect() {
+    const trimmed = url.trim();
+    if (!trimmed) return;
+    inspectCache.current.delete(trimmed);
+    setError(null);
+    setInspectNonce((count) => count + 1);
   }
 
   async function pasteUrl() {
     try {
       const value = await navigator.clipboard.readText();
       setUrl(value);
-      if (!youtubeLink(value.trim())) setError("That clipboard item is not a YouTube link.");
+      if (!youtubeLink(value.trim())) {
+        setError(parseYoutubeError("That clipboard item is not a YouTube link."));
+      }
     } catch {
-      setError("Clipboard access was blocked. Paste the link into the field instead.");
+      setError(
+        parseYoutubeError("Clipboard access was blocked. Paste the link into the field instead."),
+      );
+    }
+  }
+
+  function setProxyDraft(value: string) {
+    setProxyDraftState(value);
+    if (proxyNotice) setProxyNotice(null);
+  }
+
+  async function saveProxy(overrideValue?: string) {
+    if (!desktop) return;
+    const target = overrideValue ?? proxyDraft;
+    setProxySaving(true);
+    setProxyNotice(null);
+    try {
+      const saved = await invoke<string>("set_proxy", { proxy: target });
+      setProxy(saved);
+      setProxyDraftState(saved);
+      inspectCache.current.clear();
+      setProxyNotice({
+        kind: "saved",
+        text: saved ? "Proxy saved and active." : "Proxy cleared. Using direct connection.",
+      });
+    } catch (reason) {
+      setProxyNotice({ kind: "error", text: String(reason) });
+    } finally {
+      setProxySaving(false);
     }
   }
 
@@ -194,13 +267,13 @@ export function useDownloader() {
   async function setupTools() {
     setSettingUp(true);
     setSetupText("Preparing the download engine…");
-    setError("");
+    setError(null);
     try {
       const installed = await invoke<Tools>("setup_tools");
       setTools(installed);
       setSetupText("Download engine is ready.");
     } catch (reason) {
-      setError(String(reason));
+      setError(parseYoutubeError(reason));
       setSetupText("");
     } finally {
       setSettingUp(false);
@@ -209,21 +282,21 @@ export function useDownloader() {
 
   async function start(event?: FormEvent) {
     event?.preventDefault();
-    setError("");
+    setError(null);
     if (!url.trim() || !youtubeLink(url.trim())) {
-      setError("Paste a valid YouTube link to begin.");
+      setError(parseYoutubeError("Paste a valid YouTube link to begin."));
       return;
     }
     if (!media) {
-      setError("Wait for the video details to finish loading.");
+      setError(parseYoutubeError("Wait for the video details to finish loading."));
       return;
     }
     if (!desktop) {
-      setError("Downloads are available in the desktop app.");
+      setError(parseYoutubeError("Downloads are available in the desktop app."));
       return;
     }
     if (!folder) {
-      setError("Choose where you want to save the file.");
+      setError(parseYoutubeError("Choose where you want to save the file."));
       return;
     }
 
@@ -261,7 +334,7 @@ export function useDownloader() {
   }
 
   async function deletePlaylist(item: PlaylistRecord) {
-    setError("");
+    setError(null);
     try {
       if (desktop) await invoke("delete_playlist", { playlistPath: item.path });
       setPlaylists((previous) => {
@@ -270,7 +343,7 @@ export function useDownloader() {
         return next;
       });
     } catch (reason) {
-      setError(String(reason));
+      setError(parseYoutubeError(reason));
       throw reason;
     }
   }
@@ -301,11 +374,19 @@ export function useDownloader() {
     setAudioQuality,
     folder,
     pickFolder,
+    proxy,
+    proxyDraft,
+    setProxyDraft,
+    proxySaving,
+    proxyNotice,
+    saveProxy,
     tools,
     missingTools,
     settingUp,
     setupText,
     error,
+    clearError,
+    retryInspect,
     canDownload,
     selectedOption,
     playlists,
@@ -314,6 +395,8 @@ export function useDownloader() {
     start,
     jobs: queue.jobs,
     activeCount: queue.activeCount,
+    pauseJob: queue.pause,
+    resumeJob: queue.resume,
     cancelJob: queue.cancel,
     removeJob: queue.remove,
   };

@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { AppError, formatYoutubeError, parseYoutubeError } from "@/src/lib/youtube";
 
-export type JobStatus = "running" | "success" | "error" | "cancelled";
+export type JobStatus = "running" | "paused" | "success" | "error" | "cancelled";
 export type ItemState = "waiting" | "active" | "done" | "failed";
 
 export type Job = {
@@ -14,13 +15,19 @@ export type Job = {
   kind: "video" | "audio" | "playlist";
   detail: string;
   folder: string;
+  args: StartArgs;
   status: JobStatus;
   itemPercent: number;
   current: string;
   message: string;
+  error?: AppError;
   entries: { index: number; title: string }[];
   currentIndex: number;
   total: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  speed?: number;
+  eta?: number;
   errors: Record<number, string>;
 };
 
@@ -45,6 +52,10 @@ type ProgressPayload = {
   total?: number;
   failed?: string[];
   failedIndex?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  speed?: number;
+  eta?: number;
 };
 
 export function itemState(job: Job, index: number): ItemState {
@@ -81,22 +92,37 @@ export function useJobs() {
       patch(payload.jobId, (job) => {
         switch (payload.kind) {
           case "percent":
-            return { ...job, itemPercent: payload.percent ?? 0, current: payload.text };
+            return {
+              ...job,
+              itemPercent: payload.percent ?? 0,
+              current: payload.text,
+              downloadedBytes: payload.downloadedBytes ?? job.downloadedBytes,
+              totalBytes: payload.totalBytes ?? job.totalBytes,
+              speed: payload.speed ?? job.speed,
+              eta: payload.eta ?? job.eta,
+            };
           case "item":
             return {
               ...job,
               currentIndex: payload.index ?? job.currentIndex,
               total: payload.total ?? job.total,
               itemPercent: 0,
+              downloadedBytes: undefined,
+              totalBytes: undefined,
+              eta: undefined,
             };
           case "skipped": {
             const index = payload.failedIndex ?? job.currentIndex;
-            return { ...job, errors: { ...job.errors, [index]: payload.text } };
+            return { ...job, errors: { ...job.errors, [index]: formatYoutubeError(payload.text) } };
           }
           case "done":
-            return { ...job, status: "success", message: payload.text, itemPercent: 100 };
-          case "error":
-            return { ...job, status: "error", message: payload.text };
+            return { ...job, status: "success", message: payload.text, error: undefined, itemPercent: 100 };
+          case "paused":
+            return { ...job, status: "paused", message: payload.text };
+          case "error": {
+            const parsed = parseYoutubeError(payload.text);
+            return { ...job, status: "error", message: parsed.message, error: parsed };
+          }
           case "cancelled":
             return { ...job, status: "cancelled", message: payload.text };
           default:
@@ -122,6 +148,7 @@ export function useJobs() {
           id,
           ...meta,
           folder: args.folder,
+          args,
           status: "running",
           itemPercent: 0,
           current: "",
@@ -144,9 +171,43 @@ export function useJobs() {
             .catch(() => {});
         }
       } catch (error) {
-        patch(id, (job) => ({ ...job, status: "error", message: String(error) }));
+        const parsed = parseYoutubeError(error);
+        patch(id, (job) => ({ ...job, status: "error", message: parsed.message, error: parsed }));
       }
       return id;
+    },
+    [patch],
+  );
+
+  const pause = useCallback((id: string) => {
+    invoke("pause_download", { jobId: id }).catch(() => {});
+  }, []);
+
+  const resume = useCallback(
+    async (job: Job) => {
+      patch(job.id, (current) => ({
+        ...current,
+        status: "running",
+        current: "Resuming…",
+        message: "",
+        error: undefined,
+      }));
+      try {
+        const destination = await invoke<string>("start_download", {
+          jobId: job.id,
+          ...job.args,
+          startIndex: Math.max(job.currentIndex, 1),
+        });
+        patch(job.id, (current) => ({ ...current, folder: destination }));
+      } catch (error) {
+        const parsed = parseYoutubeError(error);
+        patch(job.id, (current) => ({
+          ...current,
+          status: "error",
+          message: parsed.message,
+          error: parsed,
+        }));
+      }
     },
     [patch],
   );
@@ -161,5 +222,5 @@ export function useJobs() {
 
   const activeCount = jobs.filter((job) => job.status === "running").length;
 
-  return { jobs, add, cancel, remove, activeCount };
+  return { jobs, add, pause, resume, cancel, remove, activeCount };
 }
