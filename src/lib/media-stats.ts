@@ -161,3 +161,21 @@ export function estimateDownload(
     etaLabel: etaSeconds > 0 ? `~${formatDurationHuman(etaSeconds)}` : "—",
   };
 }
+
+export function estimateEntryBytes(
+  duration: number,
+  mode: string,
+  quality: string,
+  audioFormat: string,
+): number {
+  const effectiveDuration = duration > 0 ? duration : 210;
+  if (mode === "audio") {
+    if (audioFormat === "wav") {
+      return Math.round(1411 * 125 * effectiveDuration);
+    }
+    const kbps = AUDIO_BITRATE_KBPS[quality as AudioQuality] ?? 192;
+    return Math.round(kbps * 125 * effectiveDuration);
+  }
+  const kbps = VIDEO_BITRATE_KBPS[quality as VideoQuality] ?? 1800;
+  return Math.round(kbps * 125 * effectiveDuration);
+}

@@ -3,6 +3,7 @@ import { AudioFormat, AudioQuality, DownloadKind, Tools, VideoQuality, View } fr
 export const NAV_ITEMS: Array<{ id: View; label: string }> = [
   { id: "home", label: "Home" },
   { id: "downloads", label: "Downloads" },
+  { id: "history", label: "History" },
   { id: "playlists", label: "Playlists" },
   { id: "settings", label: "Settings" },
 ];

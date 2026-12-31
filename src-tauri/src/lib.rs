@@ -9,6 +9,9 @@ use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
+
+mod fallback_engines;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -28,32 +31,32 @@ const PLAYLIST_MARKER: &str = ".ytgrab-playlist";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Progress {
-    job_id: String,
-    kind: &'static str,
-    text: String,
+pub(crate) struct Progress {
+    pub(crate) job_id: String,
+    pub(crate) kind: &'static str,
+    pub(crate) text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    percent: Option<f64>,
+    pub(crate) percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    index: Option<u32>,
+    pub(crate) index: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    total: Option<u32>,
+    pub(crate) total: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    failed: Option<Vec<String>>,
+    pub(crate) failed: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    failed_index: Option<u32>,
+    pub(crate) failed_index: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    downloaded_bytes: Option<u64>,
+    pub(crate) downloaded_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    total_bytes: Option<u64>,
+    pub(crate) total_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    speed: Option<f64>,
+    pub(crate) speed: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    eta: Option<u64>,
+    pub(crate) eta: Option<u64>,
 }
 
 impl Progress {
-    fn new(job_id: &str, kind: &'static str, text: impl Into<String>) -> Self {
+    pub(crate) fn new(job_id: &str, kind: &'static str, text: impl Into<String>) -> Self {
         Self {
             job_id: job_id.to_string(),
             kind,
@@ -100,18 +103,40 @@ struct MediaInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     upload_date: Option<String>,
     format_sizes: HashMap<String, u64>,
+    entries: Vec<PlaylistEntry>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaylistEntry {
+    index: u32,
+    id: String,
+    url: String,
+    title: String,
+    duration: u64,
+    thumbnail: String,
+    channel: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    view_count: Option<u64>,
 }
 
 #[derive(Serialize)]
-struct PlaylistEntry {
-    index: u32,
-    title: String,
+#[serde(rename_all = "camelCase")]
+struct PlaylistFile {
+    name: String,
+    path: String,
+    size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modified_ms: Option<u64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AppSettings {
     #[serde(default)]
     proxy: Option<String>,
+    #[serde(default)]
+    cookies_file: Option<String>,
 }
 
 /// All running downloads, keyed by job id.
@@ -122,6 +147,7 @@ pub struct Running {
     paused: Arc<Mutex<HashSet<String>>>,
     relax_ssl: Arc<AtomicBool>,
     proxy: Arc<Mutex<Option<String>>>,
+    cookies_file: Arc<Mutex<Option<String>>>,
 }
 
 fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {
@@ -153,29 +179,67 @@ fn validate_proxy_url(raw: &str) -> Result<Option<String>, String> {
     Ok(Some(trimmed.to_string()))
 }
 
-fn load_saved_proxy(app: &AppHandle) -> Option<String> {
-    let path = settings_file(app).ok()?;
-    let contents = fs::read_to_string(path).ok()?;
-    let settings: AppSettings = serde_json::from_str(&contents).ok()?;
-    settings
-        .proxy
-        .as_deref()
-        .and_then(|raw| validate_proxy_url(raw).ok().flatten())
+fn validate_cookies_path(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let path = PathBuf::from(trimmed);
+    if !path.is_file() {
+        return Err("The selected cookies.txt file could not be found on disk.".into());
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
-fn save_proxy_file(app: &AppHandle, proxy: Option<String>) -> Result<(), String> {
+fn load_saved_settings(app: &AppHandle) -> AppSettings {
+    let Some(path) = settings_file(app).ok() else {
+        return AppSettings::default();
+    };
+    let Some(contents) = fs::read_to_string(path).ok() else {
+        return AppSettings::default();
+    };
+    let parsed: AppSettings = serde_json::from_str(&contents).unwrap_or_default();
+    AppSettings {
+        proxy: parsed
+            .proxy
+            .as_deref()
+            .and_then(|raw| validate_proxy_url(raw).ok().flatten()),
+        cookies_file: parsed
+            .cookies_file
+            .as_deref()
+            .and_then(|raw| validate_cookies_path(raw).ok().flatten()),
+    }
+}
+
+fn save_settings_file(
+    app: &AppHandle,
+    proxy: Option<String>,
+    cookies_file: Option<String>,
+) -> Result<(), String> {
     let path = settings_file(app)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Could not create the settings folder: {error}"))?;
     }
-    let serialized = serde_json::to_string_pretty(&AppSettings { proxy })
-        .map_err(|error| format!("Could not encode settings: {error}"))?;
+    let serialized = serde_json::to_string_pretty(&AppSettings {
+        proxy,
+        cookies_file,
+    })
+    .map_err(|error| format!("Could not encode settings: {error}"))?;
     fs::write(path, serialized).map_err(|error| format!("Could not save settings: {error}"))
 }
 
 fn current_proxy(state: &Running) -> Option<String> {
     state.proxy.lock().ok().and_then(|guard| guard.clone())
+}
+
+fn current_cookies(state: &Running) -> Option<String> {
+    state
+        .cookies_file
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .filter(|path| Path::new(path).is_file())
 }
 
 #[tauri::command]
@@ -186,8 +250,29 @@ fn get_proxy(state: State<'_, Running>) -> String {
 #[tauri::command]
 fn set_proxy(app: AppHandle, state: State<'_, Running>, proxy: String) -> Result<String, String> {
     let validated = validate_proxy_url(&proxy)?;
-    save_proxy_file(&app, validated.clone())?;
+    let cookies = current_cookies(&state);
+    save_settings_file(&app, validated.clone(), cookies)?;
     if let Ok(mut guard) = state.proxy.lock() {
+        *guard = validated.clone();
+    }
+    Ok(validated.unwrap_or_default())
+}
+
+#[tauri::command]
+fn get_cookies_file(state: State<'_, Running>) -> String {
+    current_cookies(&state).unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_cookies_file(
+    app: AppHandle,
+    state: State<'_, Running>,
+    cookies_file: String,
+) -> Result<String, String> {
+    let validated = validate_cookies_path(&cookies_file)?;
+    let proxy = current_proxy(&state);
+    save_settings_file(&app, proxy, validated.clone())?;
+    if let Ok(mut guard) = state.cookies_file.lock() {
         *guard = validated.clone();
     }
     Ok(validated.unwrap_or_default())
@@ -254,14 +339,14 @@ fn run_ytdlp_capture(
 
 /// Tracks progress and errors of one download run.
 #[derive(Default)]
-struct DownloadLog {
-    current_index: Option<u32>,
-    total: Option<u32>,
-    last_error: Option<String>,
-    failures: Vec<String>,
+pub(crate) struct DownloadLog {
+    pub(crate) current_index: Option<u32>,
+    pub(crate) total: Option<u32>,
+    pub(crate) last_error: Option<String>,
+    pub(crate) failures: Vec<String>,
 }
 
-fn base_command(program: &str) -> Command {
+pub(crate) fn base_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -507,7 +592,12 @@ fn install_tools(app: &AppHandle, proxy: Option<String>) -> Result<Tools, String
     let _ = fs::remove_file(&deno_archive);
     result?;
 
-    emit_setup(app, "Download engine is ready.");
+    if let Some(deno_exe) = resolve(app, "deno") {
+        emit_setup(app, "Warming backup engines (YouTube.js & ytdl-core)…");
+        fallback_engines::precache_deno_engines(&deno_exe, &directory, proxy.as_deref(), false);
+    }
+
+    emit_setup(app, "All 4 download engines are ready.");
     let status = tool_status(app);
     if status.ytdlp.is_none() || status.ffmpeg.is_none() || status.deno.is_none() {
         return Err("Setup finished, but one of the download tools could not start.".into());
@@ -535,7 +625,7 @@ fn parse_opt_u64(raw: &str) -> Option<u64> {
     parse_opt_f64(raw).map(|v| v.round() as u64)
 }
 
-fn emit_line(app: &AppHandle, job_id: &str, offset: u32, raw: &str) {
+pub(crate) fn emit_line(app: &AppHandle, job_id: &str, offset: u32, raw: &str) {
     let line = raw.trim_end();
     if line.is_empty() {
         return;
@@ -592,7 +682,7 @@ fn emit_line(app: &AppHandle, job_id: &str, offset: u32, raw: &str) {
 /// Watches yt-dlp output: remembers which playlist item is active and
 /// records every ERROR so failed videos can be shown to the user.
 /// `offset` is how many items were skipped by a restart (0 on the first run).
-fn track_line(
+pub(crate) fn track_line(
     app: &AppHandle,
     job_id: &str,
     offset: u32,
@@ -637,6 +727,12 @@ fn track_line(
                 ..Progress::new(job_id, "skipped", message)
             },
         );
+    } else if line.contains("yt-dlp: error:") || line.contains("yt-dlp.exe: error:") {
+        if let Ok(mut state) = log.lock() {
+            if state.last_error.is_none() {
+                state.last_error = Some(line.to_string());
+            }
+        }
     }
 }
 
@@ -759,6 +855,7 @@ fn inspect_url_sync(
     app: &AppHandle,
     url: &str,
     proxy: Option<&str>,
+    cookies_file: Option<&str>,
     relax_ssl: &Arc<AtomicBool>,
 ) -> Result<MediaInfo, String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "Paste a valid YouTube link.")?;
@@ -786,6 +883,10 @@ fn inspect_url_sync(
     if let Some(deno) = resolve(app, "deno") {
         args.push("--js-runtimes".into());
         args.push(format!("deno:{deno}"));
+    }
+    if let Some(cookies_path) = cookies_file {
+        args.push("--cookies".into());
+        args.push(cookies_path.to_string());
     }
     if is_playlist {
         args.push("--flat-playlist".into());
@@ -895,6 +996,12 @@ fn inspect_url_sync(
         extract_format_sizes(&value, duration_f64)
     };
 
+    let parsed_entries = if is_playlist {
+        parse_playlist_entries(&value)
+    } else {
+        Vec::new()
+    };
+
     Ok(MediaInfo {
         title: value
             .get("title")
@@ -918,7 +1025,73 @@ fn inspect_url_sync(
         view_count,
         upload_date,
         format_sizes,
+        entries: parsed_entries,
     })
+}
+
+fn parse_playlist_entries(value: &serde_json::Value) -> Vec<PlaylistEntry> {
+    value
+        .get("entries")
+        .and_then(|entries| entries.as_array())
+        .map(|entries| {
+            entries
+                .iter()
+                .enumerate()
+                .map(|(position, entry)| {
+                    let id = entry
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let raw_url = entry
+                        .get("webpage_url")
+                        .or_else(|| entry.get("url"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let url = if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+                        raw_url.to_string()
+                    } else if !id.is_empty() {
+                        format!("https://www.youtube.com/watch?v={id}")
+                    } else {
+                        raw_url.to_string()
+                    };
+                    let thumbnail = pick_thumbnail(entry).unwrap_or_else(|| {
+                        if !id.is_empty() {
+                            format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg")
+                        } else {
+                            String::new()
+                        }
+                    });
+                    let duration = entry
+                        .get("duration")
+                        .and_then(|d| d.as_f64())
+                        .unwrap_or(0.0)
+                        .max(0.0) as u64;
+                    let channel = entry
+                        .get("channel")
+                        .or_else(|| entry.get("uploader"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let view_count = entry.get("view_count").and_then(|v| v.as_u64());
+                    PlaylistEntry {
+                        index: position as u32 + 1,
+                        id,
+                        url,
+                        title: entry
+                            .get("title")
+                            .and_then(|title| title.as_str())
+                            .unwrap_or("Untitled video")
+                            .to_string(),
+                        duration,
+                        thumbnail,
+                        channel,
+                        view_count,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -929,8 +1102,9 @@ async fn inspect_url(
 ) -> Result<MediaInfo, String> {
     let relax_ssl = state.relax_ssl.clone();
     let proxy = current_proxy(&state);
+    let cookies = current_cookies(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        inspect_url_sync(&app, &url, proxy.as_deref(), &relax_ssl)
+        inspect_url_sync(&app, &url, proxy.as_deref(), cookies.as_deref(), &relax_ssl)
     })
     .await
     .map_err(|error| format!("Video inspection failed: {error}"))?
@@ -941,6 +1115,7 @@ fn list_playlist_sync(
     app: &AppHandle,
     url: &str,
     proxy: Option<&str>,
+    cookies_file: Option<&str>,
     relax_ssl: &Arc<AtomicBool>,
 ) -> Result<Vec<PlaylistEntry>, String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "Paste a valid playlist link.")?;
@@ -965,6 +1140,10 @@ fn list_playlist_sync(
         args.push("--js-runtimes".into());
         args.push(format!("deno:{deno}"));
     }
+    if let Some(cookies_path) = cookies_file {
+        args.push("--cookies".into());
+        args.push(cookies_path.to_string());
+    }
     let output = run_ytdlp_capture(
         &ytdlp,
         &args,
@@ -982,25 +1161,7 @@ fn list_playlist_sync(
 
     let value: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| "The download engine returned an unreadable playlist.".to_string())?;
-    let entries: Vec<PlaylistEntry> = value
-        .get("entries")
-        .and_then(|entries| entries.as_array())
-        .map(|entries| {
-            entries
-                .iter()
-                .enumerate()
-                .map(|(position, entry)| PlaylistEntry {
-                    index: position as u32 + 1,
-                    title: entry
-                        .get("title")
-                        .and_then(|title| title.as_str())
-                        .unwrap_or("Untitled video")
-                        .to_string(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(entries)
+    Ok(parse_playlist_entries(&value))
 }
 
 #[tauri::command]
@@ -1011,8 +1172,9 @@ async fn list_playlist(
 ) -> Result<Vec<PlaylistEntry>, String> {
     let relax_ssl = state.relax_ssl.clone();
     let proxy = current_proxy(&state);
+    let cookies = current_cookies(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        list_playlist_sync(&app, &url, proxy.as_deref(), &relax_ssl)
+        list_playlist_sync(&app, &url, proxy.as_deref(), cookies.as_deref(), &relax_ssl)
     })
     .await
     .map_err(|error| format!("Playlist reading failed: {error}"))?
@@ -1171,7 +1333,7 @@ fn spawn_attempt(
 }
 
 /// Blocks until the job's yt-dlp process exits. Returns None if the job vanished.
-fn wait_for_exit(
+pub(crate) fn wait_for_exit(
     children: &Arc<Mutex<HashMap<String, Child>>>,
     job_id: &str,
 ) -> Option<std::io::Result<ExitStatus>> {
@@ -1197,6 +1359,42 @@ fn wait_for_exit(
     }
 }
 
+fn build_fallback_args(
+    base_args: &[String],
+    stage: usize,
+    audio: bool,
+) -> Option<(&'static str, Vec<String>)> {
+    match stage {
+        1 => {
+            let mut next = base_args.to_vec();
+            next.extend([
+                "--extractor-args".into(),
+                "youtube:player_client=android,ios".into(),
+            ]);
+            Some((
+                "[Engine 1/4 · yt-dlp] Retrying with Android/iOS player client…",
+                next,
+            ))
+        }
+        2 => {
+            let mut next = base_args.to_vec();
+            next.extend([
+                "--extractor-args".into(),
+                "youtube:player_client=tv_embedded,mweb".into(),
+                "--force-ipv4".into(),
+            ]);
+            Some((
+                "[Engine 1/4 · yt-dlp] Retrying with embedded player over IPv4…",
+                next,
+            ))
+        }
+        _ => {
+            let _ = audio;
+            None
+        }
+    }
+}
+
 #[tauri::command]
 fn start_download(
     app: AppHandle,
@@ -1210,6 +1408,7 @@ fn start_download(
     is_playlist: bool,
     playlist_title: String,
     start_index: Option<u32>,
+    item_index: Option<u32>,
 ) -> Result<String, String> {
     validate_request(&url, &mode, &quality, &audio_format, &folder)?;
     if state
@@ -1226,25 +1425,38 @@ fn start_download(
     let deno =
         resolve(&app, "deno").ok_or("The YouTube engine is not available. Run setup first.")?;
     let audio = mode == "audio";
+    let in_playlist_folder = (is_playlist || item_index.is_some()) && !playlist_title.trim().is_empty();
     let base_destination = PathBuf::from(&folder);
-    let destination = if is_playlist {
+    let destination = if in_playlist_folder {
         base_destination.join(playlist_folder_name(&playlist_title))
     } else {
         base_destination
     };
     fs::create_dir_all(&destination)
         .map_err(|error| format!("Could not create the download folder: {error}"))?;
-    if is_playlist {
+    if in_playlist_folder {
         fs::write(destination.join(PLAYLIST_MARKER), playlist_title.as_bytes())
             .map_err(|error| format!("Could not prepare the playlist folder: {error}"))?;
     }
 
-    let filename = if audio {
-        "%(playlist_index&{} - |)s%(title)s.%(ext)s"
+    let filename = if let Some(idx) = item_index {
+        if audio {
+            format!("{idx:02} - %(title)s.%(ext)s")
+        } else {
+            format!("{idx:02} - %(title)s [%(height)sp].%(ext)s")
+        }
+    } else if audio {
+        "%(playlist_index&{} - |)s%(title)s.%(ext)s".to_string()
     } else {
-        "%(playlist_index&{} - |)s%(title)s [%(height)sp].%(ext)s"
+        "%(playlist_index&{} - |)s%(title)s [%(height)sp].%(ext)s".to_string()
     };
     let output = destination.join(filename).to_string_lossy().into_owned();
+
+    let tools_directory = tools_dir(&app)?;
+    let proxy_setting = current_proxy(&state);
+    let cookies_setting = current_cookies(&state);
+    let ffmpeg_for_fallback = ffmpeg.clone();
+    let deno_for_fallback = deno.clone();
 
     // Every yt-dlp argument except the playlist range and the URL, so a
     // stopped playlist can be restarted from the next item.
@@ -1261,28 +1473,37 @@ fn start_download(
         "--concurrent-fragments".into(),
         "4".into(),
         "--retries".into(),
-        "5".into(),
+        "4".into(),
         "--fragment-retries".into(),
-        "5".into(),
+        "4".into(),
         "--extractor-retries".into(),
-        "3".into(),
+        "2".into(),
         "--retry-sleep".into(),
         "1".into(),
         "--socket-timeout".into(),
         "20".into(),
         "--newline".into(),
         "--no-colors".into(),
-        "--ignore-errors".into(),
         "--continue".into(),
         "--embed-metadata".into(),
         "--embed-thumbnail".into(),
     ];
-    if let Some(proxy_url) = current_proxy(&state) {
+    if is_playlist && item_index.is_none() {
+        args.push("--ignore-errors".into());
+    }
+    if let Some(ref proxy_url) = proxy_setting {
         args.push("--proxy".into());
-        args.push(proxy_url);
+        args.push(proxy_url.clone());
+    }
+    if let Some(ref cookies_path) = cookies_setting {
+        args.push("--cookies".into());
+        args.push(cookies_path.clone());
     }
     if cfg!(windows) {
         args.push("--windows-filenames".into());
+    }
+    if item_index.is_some() || !is_playlist {
+        args.push("--no-playlist".into());
     }
     if state.relax_ssl.load(Ordering::Relaxed) {
         args.push("--no-check-certificates".into());
@@ -1332,16 +1553,27 @@ fn start_download(
         initial_start,
     )?;
 
+    let base_args = args.clone();
     let children = state.children.clone();
     let cancelled = state.cancelled.clone();
     let paused = state.paused.clone();
     let relax_ssl = state.relax_ssl.clone();
     let watcher_job_id = job_id.clone();
+    let destination_for_watcher = destination.clone();
+    let mode_for_watcher = mode.clone();
+    let quality_for_watcher = quality.clone();
+    let audio_format_for_watcher = if audio {
+        output_audio_format_clone(&args)
+    } else {
+        String::from("mp3")
+    };
     std::thread::spawn(move || {
         let job_id = watcher_job_id;
         let mut attempt = first;
         let mut args = args;
+        let mut base_args = base_args;
         let mut retried_ssl = args.iter().any(|arg| arg == "--no-check-certificates");
+        let mut fallback_stage: usize = 0;
 
         let result = loop {
             let Some(result) = wait_for_exit(&children, &job_id) else {
@@ -1377,6 +1609,7 @@ fn start_download(
                     retried_ssl = true;
                     relax_ssl.store(true, Ordering::Relaxed);
                     args.push("--no-check-certificates".into());
+                    base_args.push("--no-check-certificates".into());
                     if let Ok(mut log) = download_log.lock() {
                         log.last_error = None;
                         log.failures.clear();
@@ -1393,6 +1626,40 @@ fn start_download(
                     ) {
                         attempt = next;
                         continue;
+                    }
+                }
+            }
+
+            // Try alternate yt-dlp player clients before switching engines.
+            if !was_cancelled && !was_paused && !succeeded && fallback_stage < 2 {
+                let perm = download_log
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.last_error.clone());
+                if !fallback_engines::is_permanent_failure(perm.as_deref()) {
+                    fallback_stage += 1;
+                    if let Some((status_msg, next_args)) =
+                        build_fallback_args(&base_args, fallback_stage, audio)
+                    {
+                        let _ = app.emit("progress", Progress::new(&job_id, "line", status_msg));
+                        args = next_args;
+                        if let Ok(mut log) = download_log.lock() {
+                            log.last_error = None;
+                            log.failures.clear();
+                        }
+                        if let Ok(next) = spawn_attempt(
+                            &app,
+                            &children,
+                            &download_log,
+                            &job_id,
+                            &ytdlp,
+                            &args,
+                            &url,
+                            initial_start,
+                        ) {
+                            attempt = next;
+                            continue;
+                        }
                     }
                 }
             }
@@ -1425,6 +1692,61 @@ fn start_download(
             break result;
         };
 
+        let ytdlp_succeeded = matches!(&result, Ok(status) if status.success());
+        let check_cancelled = || {
+            cancelled
+                .lock()
+                .map(|set| set.contains(&job_id))
+                .unwrap_or(false)
+        };
+        let check_paused = || {
+            paused
+                .lock()
+                .map(|set| set.contains(&job_id))
+                .unwrap_or(false)
+        };
+
+        let initial_ytdlp_error = download_log
+            .lock()
+            .ok()
+            .and_then(|log| log.last_error.clone());
+
+        // Hand off single videos and per-item playlist tracks to Engines 2, 3, and 4 when yt-dlp fails.
+        let mut fallback_engine_used: Option<&'static str> = None;
+        let mut fallback_chain_error: Option<String> = None;
+        let single_track = !is_playlist || item_index.is_some();
+
+        if single_track
+            && !ytdlp_succeeded
+            && !check_cancelled()
+            && !check_paused()
+            && !fallback_engines::is_permanent_failure(initial_ytdlp_error.as_deref())
+        {
+            let fb_ctx = fallback_engines::FallbackContext {
+                app: app.clone(),
+                children: children.clone(),
+                cancelled: cancelled.clone(),
+                paused: paused.clone(),
+                job_id: job_id.clone(),
+                url: url.clone(),
+                mode: mode_for_watcher,
+                quality: quality_for_watcher,
+                audio_format: audio_format_for_watcher,
+                destination: destination_for_watcher,
+                item_index,
+                ffmpeg: ffmpeg_for_fallback,
+                deno: deno_for_fallback,
+                tools_dir: tools_directory,
+                proxy: proxy_setting,
+                cookies_file: cookies_setting,
+                relax_ssl: relax_ssl.load(Ordering::Relaxed),
+            };
+            match fallback_engines::run_multi_engine_fallbacks(&fb_ctx, &download_log) {
+                Ok(engine_name) => fallback_engine_used = Some(engine_name),
+                Err(err) => fallback_chain_error = Some(err),
+            }
+        }
+
         let was_cancelled = cancelled
             .lock()
             .map(|mut set| set.remove(&job_id))
@@ -1451,29 +1773,47 @@ fn start_download(
         // Everything failed (or a single video failed) => real error.
         let all_failed = !is_playlist || total.map_or(true, |count| failures.len() as u32 >= count);
 
-        let (kind, text, failed) = match result {
-            _ if was_paused => ("paused", "Paused".to_string(), None),
-            _ if was_cancelled => (
+        let (kind, text, failed) = if was_paused {
+            ("paused", "Paused".to_string(), None)
+        } else if was_cancelled {
+            (
                 "cancelled",
                 "Stopped. Completed files were kept.".to_string(),
                 None,
-            ),
-            Ok(status) if status.success() => ("done", "Your download is ready.".to_string(), None),
-            // Reached the end, only some videos failed => finish and list them.
-            Ok(_) if !failures.is_empty() && !all_failed && reached_end => (
-                "done",
-                format!(
-                    "Finished. {} video(s) were skipped because of errors.",
-                    failures.len()
+            )
+        } else if let Some(engine_name) = fallback_engine_used {
+            ("done", format!("Saved via {engine_name}."), None)
+        } else {
+            match result {
+                Ok(status) if status.success() => ("done", "Your download is ready.".to_string(), None),
+                // Reached the end, only some videos failed => finish and list them.
+                Ok(_) if !failures.is_empty() && !all_failed && reached_end => (
+                    "done",
+                    format!(
+                        "Finished. {} video(s) were skipped because of errors.",
+                        failures.len()
+                    ),
+                    Some(failures),
                 ),
-                Some(failures),
-            ),
-            Ok(status) => {
-                let detail = last_error
-                    .unwrap_or_else(|| format!("The download engine stopped with {status}."));
-                ("error", format!("Download failed: {detail}"), None)
+                Ok(status) => {
+                    let mut parts = Vec::new();
+                    if let Some(ref yt_err) = initial_ytdlp_error {
+                        parts.push(format!("yt-dlp: {yt_err}"));
+                    }
+                    if let Some(ref fb_err) = fallback_chain_error {
+                        parts.push(fb_err.clone());
+                    }
+                    let detail = if !parts.is_empty() {
+                        parts.join(" | ")
+                    } else {
+                        last_error.unwrap_or_else(|| {
+                            format!("All 4 engines failed (last status: {status}).")
+                        })
+                    };
+                    ("error", format!("Download failed: {detail}"), None)
+                }
+                Err(error) => ("error", format!("yt-dlp failed: {error}"), None),
             }
-            Err(error) => ("error", format!("yt-dlp failed: {error}"), None),
         };
         let _ = app.emit(
             "progress",
@@ -1484,6 +1824,88 @@ fn start_download(
         );
     });
     Ok(destination.to_string_lossy().into_owned())
+}
+
+fn output_audio_format_clone(args: &[String]) -> String {
+    args.windows(2)
+        .find_map(|pair| (pair[0] == "--audio-format").then(|| pair[1].clone()))
+        .unwrap_or_else(|| "mp3".to_string())
+}
+
+#[tauri::command]
+fn list_playlist_files(playlist_path: String) -> Result<Vec<PlaylistFile>, String> {
+    let dir = PathBuf::from(&playlist_path);
+    if !dir.is_dir() {
+        return Err("This playlist folder could not be found on disk.".into());
+    }
+    let mut files = Vec::new();
+    let entries =
+        fs::read_dir(&dir).map_err(|error| format!("Could not read playlist folder: {error}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(String::from) else {
+            continue;
+        };
+        if name == PLAYLIST_MARKER || name.ends_with(".part") || name.ends_with(".ytdl") {
+            continue;
+        }
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(_) => continue,
+        };
+        let modified_ms = meta
+            .modified()
+            .or_else(|_| meta.created())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as u64);
+        files.push(PlaylistFile {
+            name,
+            path: path.to_string_lossy().into_owned(),
+            size: meta.len(),
+            modified_ms,
+        });
+    }
+    files.sort_by(|a, b| {
+        let num_a = a
+            .name
+            .split(" - ")
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        let num_b = b
+            .name
+            .split(" - ")
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        match (num_a, num_b) {
+            (Some(na), Some(nb)) => na.cmp(&nb).then_with(|| a.name.cmp(&b.name)),
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        }
+    });
+    Ok(files)
+}
+
+#[tauri::command]
+fn open_playlist_file(app: AppHandle, file_path: String) -> Result<(), String> {
+    let requested = PathBuf::from(&file_path);
+    if !requested.is_file() {
+        return Err("This file could not be found on disk.".into());
+    }
+    let target = requested
+        .canonicalize()
+        .map_err(|error| format!("Could not access this file: {error}"))?;
+    let in_ytgrab_playlist = target
+        .parent()
+        .is_some_and(|parent| parent.join(PLAYLIST_MARKER).is_file());
+    if !in_ytgrab_playlist {
+        return Err("This file is not inside a YtGrab playlist folder.".into());
+    }
+    app.opener()
+        .open_path(target.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|error| format!("Could not open file: {error}"))
 }
 
 #[tauri::command]
@@ -1547,11 +1969,17 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Running::default())
         .setup(|app| {
-            if let Some(saved_proxy) = load_saved_proxy(app.handle()) {
-                let state = app.state::<Running>();
+            let saved = load_saved_settings(app.handle());
+            let state = app.state::<Running>();
+            if let Some(saved_proxy) = saved.proxy {
                 if let Ok(mut guard) = state.proxy.lock() {
                     *guard = Some(saved_proxy);
-                };
+                }
+            }
+            if let Some(saved_cookies) = saved.cookies_file {
+                if let Ok(mut guard) = state.cookies_file.lock() {
+                    *guard = Some(saved_cookies);
+                }
             }
             Ok(())
         })
@@ -1560,10 +1988,14 @@ pub fn run() {
             default_folder,
             get_proxy,
             set_proxy,
+            get_cookies_file,
+            set_cookies_file,
             setup_tools,
             inspect_url,
             list_playlist,
             start_download,
+            list_playlist_files,
+            open_playlist_file,
             delete_playlist,
             pause_download,
             cancel_download

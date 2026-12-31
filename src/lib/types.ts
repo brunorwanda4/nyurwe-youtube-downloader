@@ -4,7 +4,7 @@ export type AudioFormat = "mp3" | "m4a" | "wav" | "opus";
 export type AudioQuality = "best" | "320" | "256" | "192" | "128";
 export type VideoQuality = "best" | "1080" | "720" | "480" | "360" | "240";
 export type Status = "idle" | "running" | "paused" | "success" | "error" | "cancelled";
-export type View = "home" | "downloads" | "playlists" | "settings";
+export type View = "home" | "downloads" | "history" | "playlists" | "settings";
 export type Tools = { ytdlp: string | null; ffmpeg: string | null; deno: string | null };
 export type Progress = {
   kind: "line" | "item" | "percent" | "done" | "cancelled" | "error";
@@ -13,6 +13,17 @@ export type Progress = {
   index?: number;
   total?: number;
 };
+export type PlaylistEntry = {
+  index: number;
+  id: string;
+  url: string;
+  title: string;
+  duration: number;
+  thumbnail: string;
+  channel: string;
+  viewCount?: number;
+};
+
 export type MediaInfo = {
   title: string;
   channel: string;
@@ -25,6 +36,7 @@ export type MediaInfo = {
   viewCount?: number;
   uploadDate?: string;
   formatSizes: Record<string, number>;
+  entries?: PlaylistEntry[];
 };
 export type PlaylistRecord = {
   id: string;
@@ -33,6 +45,39 @@ export type PlaylistRecord = {
   detail: string;
   thumbnail: string;
   completedAt: string;
+};
+
+export type PlaylistFile = {
+  name: string;
+  path: string;
+  size: number;
+  modifiedMs?: number;
+};
+
+export type HistoryRecord = {
+  id: string;
+  title: string;
+  thumbnail: string;
+  kind: DownloadKind;
+  detail: string;
+  folder: string;
+  url: string;
+  duration: number;
+  sizeBytes: number;
+  status: "running" | "paused" | "success" | "error" | "cancelled";
+  itemCount: number;
+  completedCount: number;
+  startedAt: string;
+  updatedAt: string;
+  args: {
+    url: string;
+    mode: string;
+    quality: string;
+    audioFormat: string;
+    folder: string;
+    isPlaylist: boolean;
+    playlistTitle: string;
+  };
 };
 
 // Kept for the compact legacy history card while the main flow uses the richer selectors above.

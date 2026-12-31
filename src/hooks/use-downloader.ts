@@ -16,10 +16,21 @@ import {
   VideoQuality,
   View,
 } from "@/src/lib/types";
-import { AppError, parseYoutubeError, validateYoutubeLink, youtubeLink } from "@/src/lib/youtube";
+import {
+  AppError,
+  extractYoutubeIds,
+  parseYoutubeError,
+  validateYoutubeLink,
+  youtubeLink,
+} from "@/src/lib/youtube";
+import { estimateDownload } from "@/src/lib/media-stats";
 import { JobMeta, useJobs } from "@/src/hooks/use-jobs";
 
 type PendingPlaylist = Omit<PlaylistRecord, "path" | "completedAt">;
+
+function getFormatKey(mode: string, quality: string, audioFormat: string): string {
+  return mode === "audio" ? `audio:${audioFormat}:${quality}` : `video:${quality}`;
+}
 
 export function useDownloader() {
   const [initializing, setInitializing] = useState(true);
@@ -40,12 +51,18 @@ export function useDownloader() {
   const [proxyNotice, setProxyNotice] = useState<{ kind: "saved" | "error"; text: string } | null>(
     null,
   );
+  const [cookiesFile, setCookiesFile] = useState("");
+  const [cookiesNotice, setCookiesNotice] = useState<{
+    kind: "saved" | "error";
+    text: string;
+  } | null>(null);
   const [tools, setTools] = useState<Tools | null>(null);
   const [settingUp, setSettingUp] = useState(false);
   const [setupText, setSetupText] = useState("");
   const [error, setError] = useState<AppError | null>(null);
   const [inspectNonce, setInspectNonce] = useState(0);
   const [playlists, setPlaylists] = useState<PlaylistRecord[]>([]);
+  const [selectedEntryIndices, setSelectedEntryIndices] = useState<number[]>([]);
   const inspectSequence = useRef(0);
   const inspectCache = useRef<Map<string, MediaInfo>>(new Map());
   // Playlist jobs waiting to be saved to the library once they finish.
@@ -66,12 +83,14 @@ export function useDownloader() {
       invoke<string>("default_folder").catch(() => ""),
       invoke<Tools>("check_tools").catch(() => EMPTY_TOOLS),
       invoke<string>("get_proxy").catch(() => ""),
-    ]).then(([defaultFolder, installedTools, savedProxy]) => {
+      invoke<string>("get_cookies_file").catch(() => ""),
+    ]).then(([defaultFolder, installedTools, savedProxy, savedCookies]) => {
       if (!active) return;
       setFolder(defaultFolder);
       setTools(installedTools);
       setProxy(savedProxy);
       setProxyDraftState(savedProxy);
+      setCookiesFile(savedCookies);
       setInitializing(false);
     });
     return () => {
@@ -198,6 +217,208 @@ export function useDownloader() {
     return { label: quality.label, size: quality.size };
   }, [kind, playlistMode, videoQuality, audioFormat, audioQuality]);
 
+  const currentMode =
+    kind === "audio" || (kind === "playlist" && playlistMode === "audio") ? "audio" : "video";
+  const currentQuality = currentMode === "audio" ? audioQuality : videoQuality;
+  const selectedFormatKey = getFormatKey(currentMode, currentQuality, audioFormat);
+
+  const { downloadedVideoFormats, activeVideoFormats, downloadedListFormats, activeListFormats } =
+    useMemo(() => {
+      const doneVideos = new Set<string>();
+      const queuedVideos = new Set<string>();
+      const doneLists = new Set<string>();
+      const queuedLists = new Set<string>();
+
+      for (const job of queue.jobs) {
+        const isQueued = job.status === "running" || job.status === "paused";
+        const isDone = job.status === "success";
+        if (!isQueued && !isDone) continue;
+
+        const ids = extractYoutubeIds(job.args.url);
+        const fmtKey = getFormatKey(job.args.mode, job.args.quality, job.args.audioFormat);
+
+        if (job.kind === "playlist" || job.args.isPlaylist) {
+          if (ids.listId) {
+            const listKey = `${ids.listId}|${fmtKey}`;
+            if (isQueued) queuedLists.add(listKey);
+            else if (isDone) doneLists.add(listKey);
+          }
+          for (const item of job.items) {
+            if (!item.id) continue;
+            const itemKey = `${item.id}|${fmtKey}`;
+            if (item.state === "done") doneVideos.add(itemKey);
+            else if (item.state === "active" || item.state === "paused") queuedVideos.add(itemKey);
+          }
+        } else if (ids.videoId) {
+          const videoKey = `${ids.videoId}|${fmtKey}`;
+          if (isQueued) queuedVideos.add(videoKey);
+          else if (isDone) doneVideos.add(videoKey);
+        }
+      }
+
+      for (const record of queue.history) {
+        const isQueued = record.status === "running" || record.status === "paused";
+        const isDone = record.status === "success";
+        if (!isQueued && !isDone) continue;
+
+        const ids = extractYoutubeIds(record.url);
+        const fmtKey = getFormatKey(
+          record.args.mode,
+          record.args.quality,
+          record.args.audioFormat,
+        );
+
+        if (record.kind === "playlist" || record.args.isPlaylist) {
+          if (ids.listId) {
+            const listKey = `${ids.listId}|${fmtKey}`;
+            if (isQueued) queuedLists.add(listKey);
+            else if (isDone) doneLists.add(listKey);
+          }
+        } else if (ids.videoId) {
+          const videoKey = `${ids.videoId}|${fmtKey}`;
+          if (isQueued) queuedVideos.add(videoKey);
+          else if (isDone) doneVideos.add(videoKey);
+        }
+      }
+
+      return {
+        downloadedVideoFormats: doneVideos,
+        activeVideoFormats: queuedVideos,
+        downloadedListFormats: doneLists,
+        activeListFormats: queuedLists,
+      };
+    }, [queue.jobs, queue.history]);
+
+  const { blockedEntryIds, savedEntryIds } = useMemo(() => {
+    const blocked = new Set<string>();
+    const saved = new Set<string>();
+    const suffix = `|${selectedFormatKey}`;
+
+    for (const key of activeVideoFormats) {
+      if (key.endsWith(suffix)) blocked.add(key.slice(0, -suffix.length));
+    }
+    for (const key of downloadedVideoFormats) {
+      if (key.endsWith(suffix)) saved.add(key.slice(0, -suffix.length));
+    }
+    return { blockedEntryIds: blocked, savedEntryIds: saved };
+  }, [activeVideoFormats, downloadedVideoFormats, selectedFormatKey]);
+
+  const duplicateStatus = useMemo<{
+    isDuplicate: boolean;
+    reason: "in_queue" | "already_downloaded" | null;
+    message: string | null;
+  }>(() => {
+    if (!media) return { isDuplicate: false, reason: null, message: null };
+    const ids = extractYoutubeIds(url);
+
+    if (kind === "playlist") {
+      if (ids.listId && activeListFormats.has(`${ids.listId}|${selectedFormatKey}`)) {
+        return {
+          isDuplicate: true,
+          reason: "in_queue",
+          message: `This playlist is already in your download queue (${selectedOption.label}).`,
+        };
+      }
+      if (ids.listId && downloadedListFormats.has(`${ids.listId}|${selectedFormatKey}`)) {
+        return {
+          isDuplicate: true,
+          reason: "already_downloaded",
+          message: `You already downloaded this playlist in ${selectedOption.label}.`,
+        };
+      }
+      if (media.entries?.length) {
+        const notInQueue = media.entries.filter((entry) => !blockedEntryIds.has(entry.id));
+        if (notInQueue.length === 0) {
+          return {
+            isDuplicate: true,
+            reason: "in_queue",
+            message: `All videos in this playlist are already in your download queue (${selectedOption.label}).`,
+          };
+        }
+        const remaining = notInQueue.filter((entry) => !savedEntryIds.has(entry.id));
+        if (remaining.length === 0) {
+          return {
+            isDuplicate: true,
+            reason: "already_downloaded",
+            message: `All videos in this playlist were already downloaded in ${selectedOption.label}.`,
+          };
+        }
+      }
+      return { isDuplicate: false, reason: null, message: null };
+    }
+
+    if (ids.videoId && activeVideoFormats.has(`${ids.videoId}|${selectedFormatKey}`)) {
+      return {
+        isDuplicate: true,
+        reason: "in_queue",
+        message: `This video is already in your download queue (${selectedOption.label}).`,
+      };
+    }
+    if (ids.videoId && downloadedVideoFormats.has(`${ids.videoId}|${selectedFormatKey}`)) {
+      return {
+        isDuplicate: true,
+        reason: "already_downloaded",
+        message: `You already downloaded this video in ${selectedOption.label}.`,
+      };
+    }
+    return { isDuplicate: false, reason: null, message: null };
+  }, [
+    media,
+    url,
+    kind,
+    selectedFormatKey,
+    selectedOption.label,
+    activeListFormats,
+    downloadedListFormats,
+    activeVideoFormats,
+    downloadedVideoFormats,
+    blockedEntryIds,
+    savedEntryIds,
+  ]);
+
+  useEffect(() => {
+    if (media?.isPlaylist && media.entries?.length) {
+      const freshIndices = media.entries
+        .map((entry, index) =>
+          blockedEntryIds.has(entry.id) || savedEntryIds.has(entry.id) ? -1 : index,
+        )
+        .filter((index) => index >= 0);
+
+      if (freshIndices.length > 0) {
+        setSelectedEntryIndices(freshIndices);
+      } else {
+        setSelectedEntryIndices(
+          media.entries
+            .map((entry, index) => (blockedEntryIds.has(entry.id) ? -1 : index))
+            .filter((index) => index >= 0),
+        );
+      }
+    } else {
+      setSelectedEntryIndices([]);
+    }
+  }, [media, blockedEntryIds, savedEntryIds]);
+
+  function toggleEntryIndex(index: number) {
+    const entry = media?.entries?.[index];
+    if (entry && blockedEntryIds.has(entry.id)) return;
+    setSelectedEntryIndices((prev) =>
+      prev.includes(index) ? prev.filter((item) => item !== index) : [...prev, index].sort((a, b) => a - b),
+    );
+  }
+
+  function selectAllEntries() {
+    if (!media?.entries?.length) return;
+    setSelectedEntryIndices(
+      media.entries
+        .map((entry, index) => (blockedEntryIds.has(entry.id) ? -1 : index))
+        .filter((index) => index >= 0),
+    );
+  }
+
+  function clearAllEntries() {
+    setSelectedEntryIndices([]);
+  }
+
   function setUrl(value: string) {
     setUrlState(value.trimStart());
     if (!value) {
@@ -264,6 +485,41 @@ export function useDownloader() {
     if (typeof picked === "string") setFolder(picked);
   }
 
+  async function pickCookiesFile() {
+    if (!desktop) return;
+    setCookiesNotice(null);
+    const picked = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "Netscape Cookies", extensions: ["txt"] }],
+    });
+    if (typeof picked !== "string") return;
+    try {
+      const saved = await invoke<string>("set_cookies_file", { cookiesFile: picked });
+      setCookiesFile(saved);
+      inspectCache.current.clear();
+      setCookiesNotice({
+        kind: "saved",
+        text: "YouTube cookies.txt loaded for all 4 download engines.",
+      });
+    } catch (reason) {
+      setCookiesNotice({ kind: "error", text: String(reason) });
+    }
+  }
+
+  async function clearCookiesFile() {
+    if (!desktop) return;
+    setCookiesNotice(null);
+    try {
+      await invoke<string>("set_cookies_file", { cookiesFile: "" });
+      setCookiesFile("");
+      inspectCache.current.clear();
+      setCookiesNotice({ kind: "saved", text: "Cookies cleared." });
+    } catch (reason) {
+      setCookiesNotice({ kind: "error", text: String(reason) });
+    }
+  }
+
   async function setupTools() {
     setSettingUp(true);
     setSetupText("Preparing the download engine…");
@@ -300,15 +556,38 @@ export function useDownloader() {
       return;
     }
 
+    if (duplicateStatus.reason === "in_queue") {
+      setError(parseYoutubeError(duplicateStatus.message || "This video is already in your download queue."));
+      return;
+    }
+
     const isPlaylist = kind === "playlist";
     const mode = kind === "audio" || (isPlaylist && playlistMode === "audio") ? "audio" : "video";
     const quality = mode === "audio" ? audioQuality : videoQuality;
+    const estimate = estimateDownload(
+      media,
+      kind,
+      playlistMode,
+      videoQuality,
+      audioFormat,
+      audioQuality,
+    );
     const meta: JobMeta = {
       title: media.title,
       thumbnail: media.thumbnail,
       kind: kind as JobMeta["kind"],
       detail: selectedOption.label,
+      duration: estimate.totalDuration,
+      estimatedBytes: estimate.bytes,
     };
+
+    const selectedSet = new Set(selectedEntryIndices);
+    const chosenEntries =
+      isPlaylist && media.entries?.length
+        ? media.entries.filter(
+            (entry, index) => selectedSet.has(index) && !blockedEntryIds.has(entry.id),
+          )
+        : media.entries;
 
     const jobId = await queue.add(meta, {
       url: url.trim(),
@@ -318,6 +597,7 @@ export function useDownloader() {
       folder,
       isPlaylist,
       playlistTitle: isPlaylist ? media.title : "",
+      entries: isPlaylist ? chosenEntries : undefined,
     });
 
     if (isPlaylist) {
@@ -349,8 +629,14 @@ export function useDownloader() {
   }
 
   const missingTools = desktop && tools !== null && (!tools.ytdlp || !tools.ffmpeg || !tools.deno);
+  const emptyPlaylistSelection =
+    kind === "playlist" && Boolean(media?.entries?.length) && selectedEntryIndices.length === 0;
   const canDownload =
-    !settingUp && !!media && (!desktop || (tools !== null && !missingTools && folder !== ""));
+    !settingUp &&
+    !!media &&
+    duplicateStatus.reason !== "in_queue" &&
+    !emptyPlaylistSelection &&
+    (!desktop || (tools !== null && !missingTools && folder !== ""));
 
   return {
     initializing,
@@ -361,6 +647,13 @@ export function useDownloader() {
     setUrl,
     pasteUrl,
     media,
+    duplicateStatus,
+    blockedEntryIds,
+    savedEntryIds,
+    selectedEntryIndices,
+    toggleEntryIndex,
+    selectAllEntries,
+    clearAllEntries,
     inspecting,
     kind,
     setKind,
@@ -380,6 +673,10 @@ export function useDownloader() {
     proxySaving,
     proxyNotice,
     saveProxy,
+    cookiesFile,
+    cookiesNotice,
+    pickCookiesFile,
+    clearCookiesFile,
     tools,
     missingTools,
     settingUp,
@@ -394,10 +691,20 @@ export function useDownloader() {
     setupTools,
     start,
     jobs: queue.jobs,
+    history: queue.history,
+    concurrency: queue.concurrency,
+    setConcurrency: queue.setConcurrency,
     activeCount: queue.activeCount,
     pauseJob: queue.pause,
     resumeJob: queue.resume,
     cancelJob: queue.cancel,
     removeJob: queue.remove,
+    startItem: queue.startItem,
+    pauseItem: queue.pauseItem,
+    skipItem: queue.skipItem,
+    retryFailedItems: queue.retryFailedItems,
+    removeHistoryItem: queue.removeHistoryItem,
+    clearHistory: queue.clearHistory,
+    continueFromHistory: queue.continueFromHistory,
   };
 }

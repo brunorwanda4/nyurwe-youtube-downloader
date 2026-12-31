@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, Home, ListVideo, Settings, TreePine } from "lucide-react";
+import { Download, History, Home, ListVideo, Settings, TreePine } from "lucide-react";
 import { Badge } from "@/src/components/ui/badge";
 import {
   Sidebar,
@@ -17,16 +17,18 @@ import {
 import { NAV_ITEMS } from "@/src/lib/constants";
 import { View } from "@/src/lib/types";
 
-const icons = { home: Home, downloads: Download, playlists: ListVideo, settings: Settings };
+const icons = { home: Home, downloads: Download, history: History, playlists: ListVideo, settings: Settings };
 
 export function ForestNav({
   activeView,
   onSelect,
   activeCount = 0,
+  playlistCount = 0,
 }: {
   activeView: View;
   onSelect: (view: View) => void;
   activeCount?: number;
+  playlistCount?: number;
 }) {
   const { open } = useSidebar();
 
@@ -89,6 +91,14 @@ export function ForestNav({
                         className="ml-auto h-5 border-primary/30 bg-primary/20 px-1.5 text-[10px] font-semibold text-primary max-md:hidden"
                       >
                         {activeCount}
+                      </Badge>
+                    )}
+                    {open && item.id === "playlists" && playlistCount > 0 && (
+                      <Badge
+                        variant="secondary"
+                        className="ml-auto h-5 border-white/10 bg-white/[0.06] px-1.5 text-[10px] font-medium text-muted-foreground max-md:hidden"
+                      >
+                        {playlistCount}
                       </Badge>
                     )}
                   </SidebarMenuButton>

@@ -49,6 +49,42 @@ export function youtubeLink(value: string) {
   return validateYoutubeLink(value).valid;
 }
 
+export function extractYoutubeIds(value: string): {
+  videoId: string | null;
+  listId: string | null;
+} {
+  const trimmed = value.trim();
+  if (!trimmed) return { videoId: null, listId: null };
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.replace(/^www\./, "");
+    if (!ALLOWED_HOSTS.includes(host)) return { videoId: null, listId: null };
+
+    const listId = parsed.searchParams.get("list");
+    let videoId: string | null = null;
+
+    if (host === "youtu.be") {
+      const id = parsed.pathname.split("/").filter(Boolean)[0] ?? "";
+      if (VIDEO_ID_RE.test(id)) videoId = id;
+    } else {
+      const v = parsed.searchParams.get("v");
+      if (v && VIDEO_ID_RE.test(v)) {
+        videoId = v;
+      } else {
+        const parts = parsed.pathname.split("/").filter(Boolean);
+        if (parts[0] === "shorts" || parts[0] === "embed" || parts[0] === "live") {
+          const id = parts[1] ?? "";
+          if (VIDEO_ID_RE.test(id)) videoId = id;
+        }
+      }
+    }
+
+    return { videoId, listId: listId && listId.length >= 6 ? listId : null };
+  } catch {
+    return { videoId: null, listId: null };
+  }
+}
+
 export type ErrorCategory =
   | "ssl"
   | "network"
@@ -75,6 +111,7 @@ function stripYtDlpNoise(raw: string): string {
   return raw
     .replace(/^(?:Download failed|yt-dlp failed):\s*/i, "")
     .replace(/^(?:ERROR|WARNING):\s*(?:\[[^\]]+\]\s*)?(?:[A-Za-z0-9_-]{6,40}:\s*)?/i, "")
+    .replace(/\s*See\s+https?:\/\/github\.com\/yt-dlp\/yt-dlp\/wiki[\s\S]*$/i, "")
     .replace(
       /;?\s*please report this issue on https?:\/\/github\.com\/yt-dlp\/yt-dlp\/issues[\s\S]*$/i,
       "",
@@ -101,7 +138,7 @@ export function parseYoutubeError(raw: unknown): AppError {
     };
   }
 
-  const lower = text.toLowerCase();
+  const lower = text.replace(/[\u2018\u2019\uFFFD]/g, "'").toLowerCase();
   const details = text;
 
   if (
@@ -186,15 +223,20 @@ export function parseYoutubeError(raw: unknown): AppError {
     };
   }
 
-  if (lower.includes("sign in") || lower.includes("confirm you're not a bot")) {
+  if (
+    lower.includes("sign in") ||
+    lower.includes("not a bot") ||
+    lower.includes("cookies-from-browser")
+  ) {
     return {
       category: "restricted",
-      title: "Verification required",
-      message: "YouTube asked for sign-in or bot verification for this request.",
-      hint: "Wait a moment and try again, or update the download engine in Settings.",
+      title: "YouTube sign-in verification required",
+      message:
+        "YouTube asked for sign-in verification on this network across all fallback engines.",
+      hint: "Add an exported YouTube cookies.txt file in Settings → YouTube cookies, then click Retry failed.",
       details,
       canRetry: true,
-      suggestEngineUpdate: true,
+      suggestEngineUpdate: false,
     };
   }
 

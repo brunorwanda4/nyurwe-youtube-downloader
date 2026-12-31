@@ -31,10 +31,10 @@ export function UrlComposer({
   hasMedia,
 }: UrlComposerProps) {
   return (
-    <section className="mb-3.5" aria-label="YouTube link">
+    <section className="mb-2.5" aria-label="YouTube link">
       <div
         className={cn(
-          "relative flex h-14 w-full items-center gap-2.5 overflow-hidden rounded-[18px] border border-input bg-[#f6f2df]/10 pl-4 pr-2 shadow-[0_14px_40px_rgba(0,0,0,0.19),inset_0_1px_rgba(255,255,255,0.08)] backdrop-blur-xl transition-all focus-within:border-primary/65 focus-within:bg-[#f6f2df]/13 focus-within:shadow-[0_0_0_4px_rgba(213,189,115,0.1),0_16px_42px_rgba(0,0,0,0.2)]",
+          "relative flex h-12 w-full items-center gap-2 overflow-hidden rounded-2xl border border-input bg-[#f6f2df]/10 pl-3.5 pr-1.5 shadow-[0_14px_40px_rgba(0,0,0,0.19),inset_0_1px_rgba(255,255,255,0.08)] backdrop-blur-xl transition-all focus-within:border-primary/65 focus-within:bg-[#f6f2df]/13 focus-within:shadow-[0_0_0_4px_rgba(213,189,115,0.1),0_16px_42px_rgba(0,0,0,0.2)]",
           error &&
             "border-destructive/60 focus-within:border-destructive/80 focus-within:shadow-[0_0_0_4px_rgba(212,127,114,0.14)]",
           hasMedia && !error && "border-border",
@@ -62,19 +62,24 @@ export function UrlComposer({
             type="button"
             onClick={() => onUrlChange("")}
             aria-label="Clear link"
-            className="text-muted-foreground hover:bg-white/10 hover:text-foreground"
+            className="rounded-lg text-foreground/65 hover:bg-white/10 hover:text-foreground"
           >
-            <X size={16} />
+            <X size={15} />
           </Button>
         )}
         <Button
-          variant="secondary"
+          variant={hasMedia ? "ghost" : "secondary"}
           type="button"
           onClick={onPaste}
-          className="h-10 rounded-xl border-white/15 bg-[#1f4230]/90 px-3.5 text-[#fff5d8] hover:bg-[#315440]"
+          className={cn(
+            "h-9 rounded-xl px-3 transition-colors",
+            hasMedia
+              ? "border border-white/10 bg-white/[0.04] text-foreground/75 hover:bg-white/10 hover:text-foreground"
+              : "border-white/15 bg-[#1f4230]/90 text-[#fff5d8] hover:bg-[#315440]",
+          )}
         >
-          <Clipboard size={17} />
-          <span className="max-[580px]:hidden">Paste</span>
+          <Clipboard size={15} />
+          <span className="max-[580px]:hidden">{hasMedia ? "Paste new" : "Paste"}</span>
         </Button>
         {inspecting && (
           <span

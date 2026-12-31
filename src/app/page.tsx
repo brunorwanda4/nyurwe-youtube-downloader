@@ -1,21 +1,19 @@
 "use client";
 
 import {
+  AlertTriangle,
   ArrowRight,
-  Clock3,
+  CheckCircle2,
+  ChevronRight,
   Download,
-  Film,
   FolderOpen,
   Globe,
-  HardDrive,
-  ListVideo,
-  MapPin,
-  Music2,
+  KeyRound,
   Settings2,
-  Timer,
 } from "lucide-react";
 import { ForestNav } from "@/src/components/forest-nav";
 import { DownloadSelector } from "@/src/components/download-selector";
+import { HistoryView } from "@/src/components/history-view";
 import { MediaPreviewCard, MediaPreviewSkeleton } from "@/src/components/media-preview-card";
 import { QueuePanel } from "@/src/components/queue-panel";
 import { PlaylistLibrary } from "@/src/components/playlist-library";
@@ -26,7 +24,7 @@ import { Card } from "@/src/components/ui/card";
 import { Input } from "@/src/components/ui/input";
 import { SidebarInset, SidebarProvider } from "@/src/components/ui/sidebar";
 import { useDownloader } from "@/src/hooks/use-downloader";
-import { estimateDownload, formatDurationClock, formatDurationHuman } from "@/src/lib/media-stats";
+import { estimateDownload } from "@/src/lib/media-stats";
 
 export default function Home() {
   const app = useDownloader();
@@ -35,10 +33,17 @@ export default function Home() {
   const queueProps = {
     jobs: app.jobs,
     desktop: app.desktop,
+    concurrency: app.concurrency,
+    onConcurrencyChange: app.setConcurrency,
     onPause: app.pauseJob,
     onResume: app.resumeJob,
     onCancel: app.cancelJob,
     onRemove: app.removeJob,
+    onStartItem: app.startItem,
+    onPauseItem: app.pauseItem,
+    onSkipItem: app.skipItem,
+    onRetryFailed: app.retryFailedItems,
+    onOpenSettings: () => app.setActiveView("settings"),
     setupNeeded: app.missingTools,
     onSetup: app.setupTools,
     settingUp: app.settingUp,
@@ -49,13 +54,13 @@ export default function Home() {
 
   return (
     <main className="forest-shell" data-theme="forest-premium">
-      <div className="forest-wallpaper" aria-hidden="true" />
       <div className="desktop-frame">
         <SidebarProvider>
           <ForestNav
             activeView={app.activeView}
             onSelect={app.setActiveView}
             activeCount={app.activeCount}
+            playlistCount={app.playlists.length}
           />
           <SidebarInset>
             <section className={`app-stage ${focusedHome ? "is-focused" : ""}`}>
@@ -93,19 +98,30 @@ export default function Home() {
                     app.audioQuality,
                   );
                   const isPlaylist = app.kind === "playlist";
-                  const isAudioOnly = app.kind === "audio";
-                  const durationText =
-                    estimate.totalDuration > 0
-                      ? isPlaylist
-                        ? formatDurationHuman(estimate.totalDuration)
-                        : formatDurationClock(estimate.totalDuration)
-                      : "—";
+                  const hasEntrySelection = isPlaylist && Boolean(app.media.entries?.length);
+                  const itemCount = hasEntrySelection
+                    ? app.selectedEntryIndices.length
+                    : estimate.itemCount;
+                  const ratio =
+                    hasEntrySelection && estimate.itemCount > 0
+                      ? itemCount / estimate.itemCount
+                      : 1;
+                  const scaledBytes = Math.round(estimate.bytes * ratio);
+                  const scaledEta = Math.round(estimate.etaSeconds * ratio);
 
                   return (
                   <div className="linked-content reveal-step">
-                    <MediaPreviewCard media={app.media} />
+                    <MediaPreviewCard
+                      media={app.media}
+                      selectedIndices={app.selectedEntryIndices}
+                      blockedEntryIds={app.blockedEntryIds}
+                      savedEntryIds={app.savedEntryIds}
+                      onToggleIndex={app.toggleEntryIndex}
+                      onSelectAll={app.selectAllEntries}
+                      onClearAll={app.clearAllEntries}
+                    />
 
-                    <Card className="p-3.5">
+                    <Card className="border-white/12 bg-[#0d241a]/82 p-3.5 shadow-[0_20px_54px_rgba(0,0,0,0.28),inset_0_1px_rgba(255,255,255,0.06)]">
                       <DownloadSelector
                         kind={app.kind}
                         onKindChange={app.setKind}
@@ -121,91 +137,82 @@ export default function Home() {
                         media={app.media}
                       />
 
-                      <div
-                        className="mt-3 grid grid-cols-4 gap-1.5 rounded-xl border border-border/50 bg-black/20 p-2 max-sm:grid-cols-2"
-                        aria-label="Download summary"
-                      >
-                        <div className="flex flex-col gap-0.5 rounded-lg bg-white/[0.025] px-2.5 py-1.5">
-                          <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                            {isPlaylist ? (
-                              <ListVideo size={11} className="text-primary/80" />
-                            ) : isAudioOnly ? (
-                              <Music2 size={11} className="text-primary/80" />
-                            ) : (
-                              <Film size={11} className="text-primary/80" />
-                            )}
-                            {isPlaylist ? "Videos" : "Item"}
-                          </span>
-                          <strong className="truncate text-xs font-semibold tabular-nums text-foreground">
-                            {isPlaylist
-                              ? `${estimate.itemCount} ${estimate.itemCount === 1 ? "video" : "videos"}`
-                              : isAudioOnly
-                                ? "1 audio"
-                                : "1 video"}
-                          </strong>
-                        </div>
-
-                        <div className="flex flex-col gap-0.5 rounded-lg bg-white/[0.025] px-2.5 py-1.5">
-                          <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                            <Clock3 size={11} className="text-primary/80" />
-                            Length
-                          </span>
-                          <strong className="truncate text-xs font-semibold tabular-nums text-foreground">
-                            {durationText}
-                          </strong>
-                        </div>
-
-                        <div className="flex flex-col gap-0.5 rounded-lg bg-white/[0.025] px-2.5 py-1.5">
-                          <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                            <HardDrive size={11} className="text-primary/80" />
-                            Est. size
-                          </span>
-                          <strong className="truncate text-xs font-semibold tabular-nums text-foreground">
-                            {estimate.sizeLabel}
-                          </strong>
-                        </div>
-
-                        <div
-                          className="flex flex-col gap-0.5 rounded-lg bg-white/[0.025] px-2.5 py-1.5"
-                          title="Estimated at ~20 Mbps. Live speed and ETA are shown once the download starts."
-                        >
-                          <span className="inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                            <Timer size={11} className="text-primary/80" />
-                            Est. time
-                          </span>
-                          <strong className="truncate text-xs font-semibold tabular-nums text-foreground">
-                            {estimate.etaLabel}
-                          </strong>
-                        </div>
-                      </div>
-
-                      <section className="mt-3 flex flex-col gap-2 border-t border-border/60 pt-3">
+                      <section className="mt-3 flex flex-col gap-2.5 border-t border-white/[0.08] pt-3">
+                        {app.duplicateStatus.isDuplicate && (
+                          <div
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                              app.duplicateStatus.reason === "in_queue"
+                                ? "border-success/30 bg-success/10 text-success"
+                                : "border-warning/40 bg-warning/12 text-[#f6dc9b]"
+                            }`}
+                            role="alert"
+                          >
+                            <span className="inline-flex items-center gap-2 font-medium">
+                              {app.duplicateStatus.reason === "in_queue" ? (
+                                <CheckCircle2 size={14} className="shrink-0" />
+                              ) : (
+                                <AlertTriangle size={14} className="shrink-0 text-warning" />
+                              )}
+                              {app.duplicateStatus.message}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                app.setActiveView(
+                                  app.duplicateStatus.reason === "in_queue"
+                                    ? "downloads"
+                                    : "history",
+                                )
+                              }
+                              className="shrink-0 cursor-pointer font-semibold underline-offset-2 hover:underline"
+                            >
+                              {app.duplicateStatus.reason === "in_queue"
+                                ? "View queue"
+                                : "View history"}
+                            </button>
+                          </div>
+                        )}
                         <button
-                          className="summary-location"
+                          className="group flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs transition-colors hover:bg-white/[0.05]"
                           type="button"
                           onClick={app.pickFolder}
                         >
-                          <MapPin size={15} />
-                          <span>Save to</span>
-                          <strong>{app.folder || "Choose a folder"}</strong>
+                          <FolderOpen size={15} className="shrink-0 text-primary/85" />
+                          <span className="shrink-0 text-muted-foreground">Save to</span>
+                          <strong className="min-w-0 flex-1 truncate text-right font-medium text-foreground/95">
+                            {app.folder || "Choose a folder"}
+                          </strong>
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[10.5px] font-medium text-foreground/75 transition-colors group-hover:border-primary/40 group-hover:text-primary">
+                            Change
+                            <ChevronRight size={11} />
+                          </span>
                         </button>
                         <Button
                           size="lg"
-                          className="h-10.5 w-full justify-between text-sm font-semibold shadow-[0_11px_30px_rgba(61,48,21,0.24)]"
+                          className="h-11 w-full justify-between border-white/25 bg-[#dbc275] text-sm font-semibold text-[#0e1d14] shadow-[0_12px_32px_rgba(40,32,12,0.34),inset_0_1px_0_rgba(255,255,255,0.4)] transition-all hover:bg-[#e3cb82] active:translate-y-[0.5px]"
                           type="button"
                           onClick={() => app.start()}
                           disabled={!app.canDownload}
                         >
                           <span className="inline-flex items-center gap-2">
                             <Download size={17} />
-                            {isPlaylist
-                              ? `Download ${estimate.itemCount} ${estimate.itemCount === 1 ? "video" : "videos"}`
-                              : "Download"}
+                            {app.duplicateStatus.reason === "in_queue"
+                              ? "Already in queue"
+                              : app.duplicateStatus.reason === "already_downloaded"
+                                ? "Download anyway"
+                                : isPlaylist
+                                  ? `Download ${itemCount} ${itemCount === 1 ? "video" : "videos"}`
+                                  : "Download"}
                           </span>
                           <span className="inline-flex items-center gap-2">
-                            {estimate.bytes > 0 && (
-                              <span className="text-xs font-medium opacity-80 tabular-nums">
-                                {estimate.sizeLabel}
+                            {scaledBytes > 0 && (
+                              <span className="text-xs font-medium text-[#15281c]/80 tabular-nums">
+                                {estimate.bytes === scaledBytes
+                                  ? estimate.sizeLabel
+                                  : `~${(scaledBytes / (1024 * 1024)).toFixed(0)} MB`}
+                                {scaledEta > 0
+                                  ? ` · ~${Math.max(1, Math.round(scaledEta / 60))}m`
+                                  : ""}
                               </span>
                             )}
                             <ArrowRight size={17} />
@@ -231,8 +238,27 @@ export default function Home() {
                 <p>Active downloads and completed work appear here.</p>
               </header>
               <div className="downloads-queue-view">
-                <QueuePanel {...queueProps} />
+                <QueuePanel {...queueProps} expanded />
               </div>
+            </section>
+          ) : app.activeView === "history" ? (
+            <section className="utility-page">
+              <header>
+                <span className="eyebrow">Activity log</span>
+                <h1>History</h1>
+                <p>Review past downloads or continue paused and stopped items anytime.</p>
+              </header>
+              <HistoryView
+                history={app.history}
+                desktop={app.desktop}
+                onContinue={(record) => {
+                  app.continueFromHistory(record);
+                  app.setActiveView("downloads");
+                }}
+                onRemove={app.removeHistoryItem}
+                onClear={app.clearHistory}
+                onStartNew={() => app.setActiveView("home")}
+              />
             </section>
           ) : app.activeView === "playlists" ? (
             <section className="utility-page">
@@ -279,8 +305,12 @@ export default function Home() {
                     <Settings2 size={20} />
                   </span>
                   <p>
-                    <strong>Download engine</strong>
-                    <small>{app.missingTools ? "Setup needed" : "Ready and private"}</small>
+                    <strong>Download engines</strong>
+                    <small>
+                      {app.missingTools
+                        ? "Setup needed"
+                        : "4 local engines ready: yt-dlp · YouTube.js · ytdl-core · Rust Native"}
+                    </small>
                   </p>
                   <Button
                     variant="secondary"
@@ -291,6 +321,50 @@ export default function Home() {
                   >
                     {app.settingUp ? app.setupText || "Updating…" : "Update"}
                   </Button>
+                </div>
+                <div className="settings-proxy-row">
+                  <span>
+                    <KeyRound size={20} />
+                  </span>
+                  <p>
+                    <strong>YouTube cookies (cookies.txt)</strong>
+                    <small>
+                      {app.cookiesFile
+                        ? `Active: ${app.cookiesFile}`
+                        : "Optional exported Netscape cookies.txt when YouTube asks for sign-in verification"}
+                    </small>
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      type="button"
+                      onClick={app.pickCookiesFile}
+                      disabled={!app.desktop}
+                    >
+                      {app.cookiesFile ? "Change file" : "Choose file"}
+                    </Button>
+                    {app.cookiesFile && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        type="button"
+                        onClick={app.clearCookiesFile}
+                        disabled={!app.desktop}
+                      >
+                        Clear
+                      </Button>
+                    )}
+                  </div>
+                  {app.cookiesNotice && (
+                    <small
+                      className={`settings-proxy-notice ${
+                        app.cookiesNotice.kind === "error" ? "is-error" : "is-saved"
+                      }`}
+                    >
+                      {app.cookiesNotice.text}
+                    </small>
+                  )}
                 </div>
                 <div className="settings-proxy-row">
                   <span>
