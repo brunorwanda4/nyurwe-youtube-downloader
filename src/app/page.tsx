@@ -62,14 +62,14 @@ export default function Home() {
   return (
     <main className="forest-shell" data-theme="forest-premium">
       <div className="desktop-frame">
-        <SidebarProvider>
+        <SidebarProvider className="h-full min-h-0">
           <ForestNav
             activeView={app.activeView}
             onSelect={app.setActiveView}
             activeCount={app.activeCount}
             playlistCount={app.playlists.length}
           />
-          <SidebarInset>
+          <SidebarInset className="min-h-0 bg-transparent">
             <section className={`app-stage ${focusedHome ? "is-focused" : ""}`}>
           {app.activeView === "home" ? (
             <>

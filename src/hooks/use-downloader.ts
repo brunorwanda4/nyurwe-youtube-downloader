@@ -8,8 +8,11 @@ import { AUDIO_FORMATS, AUDIO_QUALITIES, EMPTY_TOOLS, VIDEO_QUALITIES } from "@/
 import {
   AudioFormat,
   AudioQuality,
+  CustomPlaylistTrack,
   DownloadKind,
+  EngineStatus,
   MediaInfo,
+  PlaylistEntry,
   PlaylistMode,
   PlaylistRecord,
   Tools,
@@ -30,6 +33,53 @@ type PendingPlaylist = Omit<PlaylistRecord, "path" | "completedAt">;
 
 function getFormatKey(mode: string, quality: string, audioFormat: string): string {
   return mode === "audio" ? `audio:${audioFormat}:${quality}` : `video:${quality}`;
+}
+
+function normalizeTrackKey(track: { id?: string; title: string }): string {
+  if (track.id && track.id.trim()) return `id:${track.id.trim()}`;
+  return `t:${track.title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()}`;
+}
+
+function deduplicateTracks(
+  existing: CustomPlaylistTrack[],
+  incoming: CustomPlaylistTrack[],
+): { merged: CustomPlaylistTrack[]; added: number; skippedDuplicates: number } {
+  const seenIds = new Set<string>();
+  const seenTitles = new Set<string>();
+  for (const t of existing) {
+    if (t.id) seenIds.add(t.id.trim());
+    seenTitles.add(normalizeTrackKey({ title: t.title }));
+  }
+
+  const merged = [...existing];
+  let added = 0;
+  let skippedDuplicates = 0;
+
+  for (const track of incoming) {
+    const idKey = track.id?.trim() || "";
+    const titleKey = normalizeTrackKey({ title: track.title });
+    if ((idKey && seenIds.has(idKey)) || seenTitles.has(titleKey)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    if (idKey) seenIds.add(idKey);
+    seenTitles.add(titleKey);
+    merged.push(track);
+    added += 1;
+  }
+
+  return { merged, added, skippedDuplicates };
+}
+
+function persistPlaylists(list: PlaylistRecord[]) {
+  try {
+    window.localStorage.setItem("ytgrab-playlists", JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export function useDownloader() {
@@ -57,6 +107,7 @@ export function useDownloader() {
     text: string;
   } | null>(null);
   const [tools, setTools] = useState<Tools | null>(null);
+  const [engineStats, setEngineStats] = useState<EngineStatus[]>([]);
   const [settingUp, setSettingUp] = useState(false);
   const [setupText, setSetupText] = useState("");
   const [error, setError] = useState<AppError | null>(null);
@@ -84,13 +135,15 @@ export function useDownloader() {
       invoke<Tools>("check_tools").catch(() => EMPTY_TOOLS),
       invoke<string>("get_proxy").catch(() => ""),
       invoke<string>("get_cookies_file").catch(() => ""),
-    ]).then(([defaultFolder, installedTools, savedProxy, savedCookies]) => {
+      invoke<EngineStatus[]>("get_engine_stats").catch(() => []),
+    ]).then(([defaultFolder, installedTools, savedProxy, savedCookies, savedEngineStats]) => {
       if (!active) return;
       setFolder(defaultFolder);
       setTools(installedTools);
       setProxy(savedProxy);
       setProxyDraftState(savedProxy);
       setCookiesFile(savedCookies);
+      setEngineStats(savedEngineStats);
       setInitializing(false);
     });
     return () => {
@@ -123,9 +176,13 @@ export function useDownloader() {
       setError(null);
       setInspectNonce((count) => count + 1);
     });
+    const engineStop = listen<EngineStatus[]>("engine-stats-updated", ({ payload }) => {
+      if (Array.isArray(payload)) setEngineStats(payload);
+    });
     return () => {
       setupStop.then((stopListening) => stopListening());
       cookiesStop.then((stopListening) => stopListening());
+      engineStop.then((stopListening) => stopListening());
     };
   }, [desktop]);
 
@@ -142,8 +199,25 @@ export function useDownloader() {
           completedAt: new Date().toISOString(),
         };
         setPlaylists((previous) => {
-          const next = [completed, ...previous.filter((item) => item.path !== completed.path)];
-          window.localStorage.setItem("ytgrab-playlists", JSON.stringify(next));
+          const existing = previous.find(
+            (item) => item.id === completed.id || (completed.path && item.path === completed.path),
+          );
+          const mergedRecord: PlaylistRecord = existing
+            ? {
+                ...existing,
+                ...completed,
+                tracks: existing.tracks?.length ? existing.tracks : completed.tracks,
+              }
+            : completed;
+          const next = [
+            mergedRecord,
+            ...previous.filter(
+              (item) =>
+                item.id !== mergedRecord.id &&
+                (!mergedRecord.path || item.path !== mergedRecord.path),
+            ),
+          ];
+          persistPlaylists(next);
           return next;
         });
       } else if (job.status === "error" || job.status === "cancelled") {
@@ -623,11 +697,23 @@ export function useDownloader() {
     });
 
     if (isPlaylist) {
+      const savedTracks: CustomPlaylistTrack[] | undefined = chosenEntries?.map((entry) => ({
+        id: entry.id,
+        url: entry.url,
+        title: entry.title,
+        channel: entry.channel,
+        duration: entry.duration,
+        thumbnail: entry.thumbnail,
+      }));
       pendingPlaylists.current.set(jobId, {
         id: crypto.randomUUID(),
         title: media.title,
         detail: selectedOption.label,
         thumbnail: media.thumbnail,
+        mode,
+        audioFormat,
+        quality,
+        tracks: savedTracks,
       });
     }
 
@@ -635,13 +721,246 @@ export function useDownloader() {
     setUrl("");
   }
 
+  async function resetEngineStats() {
+    if (!desktop) return;
+    const reset = await invoke<EngineStatus[]>("reset_engine_stats").catch(() => []);
+    setEngineStats(reset);
+  }
+
+  function createCustomPlaylist(input: {
+    title: string;
+    mode: PlaylistMode;
+    audioFormat: AudioFormat;
+    quality: string;
+    tracks?: CustomPlaylistTrack[];
+  }): PlaylistRecord {
+    const cleanTitle = input.title.trim() || "Untitled Playlist";
+    const detail =
+      input.mode === "audio"
+        ? `${input.audioFormat.toUpperCase()} · ${input.quality === "best" ? "Best quality" : `${input.quality} kbps`}`
+        : `${input.quality === "best" ? "Best available" : `${input.quality}p`} · MP4`;
+    const tracks = input.tracks ?? [];
+    const created: PlaylistRecord = {
+      id: crypto.randomUUID(),
+      title: cleanTitle,
+      path: "",
+      detail,
+      thumbnail: tracks[0]?.thumbnail || "",
+      completedAt: new Date().toISOString(),
+      isCustom: true,
+      mode: input.mode,
+      audioFormat: input.audioFormat,
+      quality: input.quality,
+      tracks,
+    };
+    setPlaylists((previous) => {
+      const next = [created, ...previous];
+      persistPlaylists(next);
+      return next;
+    });
+    return created;
+  }
+
+  function addTracksToPlaylist(
+    playlistId: string,
+    incoming: CustomPlaylistTrack[],
+  ): { added: number; skippedDuplicates: number; total: number } {
+    let summary = { added: 0, skippedDuplicates: 0, total: 0 };
+    setPlaylists((previous) => {
+      const next = previous.map((pl) => {
+        if (pl.id !== playlistId) return pl;
+        const { merged, added, skippedDuplicates } = deduplicateTracks(pl.tracks ?? [], incoming);
+        summary = { added, skippedDuplicates, total: merged.length };
+        return {
+          ...pl,
+          isCustom: true,
+          tracks: merged,
+          thumbnail: pl.thumbnail || merged[0]?.thumbnail || "",
+        };
+      });
+      persistPlaylists(next);
+      return next;
+    });
+    return summary;
+  }
+
+  async function addUrlToPlaylist(
+    playlistId: string,
+    rawUrl: string,
+  ): Promise<{ added: number; skippedDuplicates: number; total: number; sourceTitle: string }> {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || !youtubeLink(trimmed)) {
+      throw new Error("Paste a valid YouTube song or playlist link.");
+    }
+    if (!desktop) {
+      throw new Error("Inspecting YouTube links requires the desktop app.");
+    }
+    const info = await invoke<MediaInfo>("inspect_url", { url: trimmed });
+    let incoming: CustomPlaylistTrack[] = [];
+    if (info.isPlaylist && info.entries?.length) {
+      incoming = info.entries.map((entry) => ({
+        id: entry.id,
+        url: entry.url,
+        title: entry.title,
+        channel: entry.channel,
+        duration: entry.duration,
+        thumbnail: entry.thumbnail,
+      }));
+    } else {
+      const ids = extractYoutubeIds(trimmed);
+      incoming = [
+        {
+          id: ids.videoId || trimmed,
+          url: trimmed,
+          title: info.title,
+          channel: info.channel,
+          duration: info.duration,
+          thumbnail: info.thumbnail,
+        },
+      ];
+    }
+    const result = addTracksToPlaylist(playlistId, incoming);
+    return { ...result, sourceTitle: info.title };
+  }
+
+  function removeTrackFromPlaylist(playlistId: string, trackId: string) {
+    setPlaylists((previous) => {
+      const next = previous.map((pl) => {
+        if (pl.id !== playlistId) return pl;
+        const remaining = (pl.tracks ?? []).filter((t) => t.id !== trackId);
+        return { ...pl, tracks: remaining };
+      });
+      persistPlaylists(next);
+      return next;
+    });
+  }
+
+  function combinePlaylists(input: {
+    sourceIds: string[];
+    title: string;
+    mode: PlaylistMode;
+    audioFormat: AudioFormat;
+    quality: string;
+  }): { playlist: PlaylistRecord; total: number; skippedDuplicates: number } {
+    const selected = playlists.filter((pl) => input.sourceIds.includes(pl.id));
+    let combined: CustomPlaylistTrack[] = [];
+    let totalSkipped = 0;
+    for (const pl of selected) {
+      const { merged, skippedDuplicates } = deduplicateTracks(combined, pl.tracks ?? []);
+      combined = merged;
+      totalSkipped += skippedDuplicates;
+    }
+    const playlist = createCustomPlaylist({
+      title: input.title,
+      mode: input.mode,
+      audioFormat: input.audioFormat,
+      quality: input.quality,
+      tracks: combined,
+    });
+    return { playlist, total: combined.length, skippedDuplicates: totalSkipped };
+  }
+
+  async function downloadCustomPlaylist(
+    playlist: PlaylistRecord,
+    skipAlreadyDownloaded = true,
+  ): Promise<{ queued: number; skipped: number }> {
+    if (!desktop) {
+      throw new Error("Downloads are available in the desktop app.");
+    }
+    if (!folder) {
+      throw new Error("Choose a download folder in Settings first.");
+    }
+    const tracks = playlist.tracks ?? [];
+    if (tracks.length === 0) {
+      throw new Error("Add at least one song or playlist before downloading.");
+    }
+
+    // Collect IDs already downloaded or currently queued so we never re-download duplicates.
+    const alreadyDoneOrActive = new Set<string>();
+    if (skipAlreadyDownloaded) {
+      for (const job of queue.jobs) {
+        if (job.status === "running" || job.status === "paused" || job.status === "success") {
+          for (const item of job.items) {
+            if (item.state === "done" || item.state === "active" || item.state === "waiting") {
+              if (item.id) alreadyDoneOrActive.add(item.id);
+            }
+          }
+          const ids = extractYoutubeIds(job.args.url);
+          if (ids.videoId) alreadyDoneOrActive.add(ids.videoId);
+        }
+      }
+      for (const rec of queue.history) {
+        if (rec.status === "success") {
+          const ids = extractYoutubeIds(rec.url);
+          if (ids.videoId) alreadyDoneOrActive.add(ids.videoId);
+        }
+      }
+    }
+
+    const toDownload = tracks.filter((t) => !skipAlreadyDownloaded || !alreadyDoneOrActive.has(t.id));
+    const skipped = tracks.length - toDownload.length;
+    if (toDownload.length === 0) {
+      return { queued: 0, skipped };
+    }
+
+    const mode = playlist.mode ?? "audio";
+    const fmt = playlist.audioFormat ?? "mp3";
+    const qual = playlist.quality ?? "best";
+    const entries: PlaylistEntry[] = toDownload.map((t, idx) => ({
+      index: idx + 1,
+      id: t.id,
+      url: t.url,
+      title: t.title,
+      duration: t.duration,
+      thumbnail: t.thumbnail,
+      channel: t.channel,
+    }));
+
+    const totalDuration = entries.reduce((sum, e) => sum + (e.duration || 0), 0);
+    const meta: JobMeta = {
+      title: playlist.title,
+      thumbnail: playlist.thumbnail || entries[0]?.thumbnail || "",
+      kind: "playlist",
+      detail: playlist.detail,
+      duration: totalDuration,
+      estimatedBytes: entries.length * (mode === "audio" ? 6 * 1024 * 1024 : 35 * 1024 * 1024),
+    };
+
+    const jobId = await queue.add(meta, {
+      url: entries[0]?.url || "",
+      mode,
+      quality: qual,
+      audioFormat: fmt,
+      folder,
+      isPlaylist: true,
+      playlistTitle: playlist.title,
+      entries,
+    });
+
+    pendingPlaylists.current.set(jobId, {
+      id: playlist.id,
+      title: playlist.title,
+      detail: playlist.detail,
+      thumbnail: meta.thumbnail,
+      isCustom: true,
+      mode,
+      audioFormat: fmt,
+      quality: qual,
+      tracks: playlist.tracks,
+    });
+
+    return { queued: toDownload.length, skipped };
+  }
+
   async function deletePlaylist(item: PlaylistRecord) {
     setError(null);
     try {
-      if (desktop) await invoke("delete_playlist", { playlistPath: item.path });
+      if (desktop && item.path) {
+        await invoke("delete_playlist", { playlistPath: item.path }).catch(() => {});
+      }
       setPlaylists((previous) => {
         const next = previous.filter((playlist) => playlist.id !== item.id);
-        window.localStorage.setItem("ytgrab-playlists", JSON.stringify(next));
+        persistPlaylists(next);
         return next;
       });
     } catch (reason) {
@@ -701,6 +1020,8 @@ export function useDownloader() {
     clearCookiesFile,
     signInToYoutube,
     tools,
+    engineStats,
+    resetEngineStats,
     missingTools,
     settingUp,
     setupText,
@@ -710,6 +1031,12 @@ export function useDownloader() {
     canDownload,
     selectedOption,
     playlists,
+    createCustomPlaylist,
+    addUrlToPlaylist,
+    addTracksToPlaylist,
+    removeTrackFromPlaylist,
+    combinePlaylists,
+    downloadCustomPlaylist,
     deletePlaylist,
     setupTools,
     start,

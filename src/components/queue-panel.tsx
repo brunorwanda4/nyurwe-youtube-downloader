@@ -43,6 +43,23 @@ import {
 
 type ItemFilter = "all" | "active" | "waiting" | "done" | "skipped";
 
+const JOB_STATUS_ORDER: Record<Job["status"], number> = {
+  running: 0,
+  paused: 1,
+  error: 2,
+  cancelled: 3,
+  success: 4,
+};
+
+const ITEM_STATE_ORDER: Record<PlaylistItemJob["state"], number> = {
+  active: 0,
+  paused: 1,
+  waiting: 2,
+  failed: 3,
+  skipped: 4,
+  done: 5,
+};
+
 type QueueItemProps = {
   job: Job;
   desktop: boolean;
@@ -379,16 +396,21 @@ function QueueItem({
 
   const filteredItems = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return job.items.filter((item) => {
-      if (filter === "active" && item.state !== "active") return false;
-      if (filter === "waiting" && item.state !== "waiting" && item.state !== "paused") return false;
-      if (filter === "done" && item.state !== "done") return false;
-      if (filter === "skipped" && item.state !== "skipped" && item.state !== "failed") return false;
-      if (query && !item.title.toLowerCase().includes(query) && !item.channel.toLowerCase().includes(query)) {
-        return false;
-      }
-      return true;
-    });
+    return job.items
+      .filter((item) => {
+        if (filter === "active" && item.state !== "active") return false;
+        if (filter === "waiting" && item.state !== "waiting" && item.state !== "paused") return false;
+        if (filter === "done" && item.state !== "done") return false;
+        if (filter === "skipped" && item.state !== "skipped" && item.state !== "failed") return false;
+        if (query && !item.title.toLowerCase().includes(query) && !item.channel.toLowerCase().includes(query)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const diff = ITEM_STATE_ORDER[a.state] - ITEM_STATE_ORDER[b.state];
+        return diff !== 0 ? diff : a.index - b.index;
+      });
   }, [job.items, filter, search]);
 
   const label =
@@ -523,7 +545,7 @@ function QueueItem({
       </div>
 
       <div className="space-y-1.5">
-        <Progress value={percent} className="h-2" />
+        {job.status !== "success" && <Progress value={percent} className="h-2" />}
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
           <span className="inline-flex min-w-0 items-center gap-2 truncate font-medium text-foreground/85">
             <span className="truncate">{label}</span>
@@ -712,8 +734,34 @@ type QueuePanelProps = {
 
 export function QueuePanel(props: QueuePanelProps) {
   const [errorTarget, setErrorTarget] = useState<ErrorDialogTarget | null>(null);
+  const [search, setSearch] = useState("");
   const activeCount = props.jobs.filter((job) => job.status === "running").length;
   const pausedCount = props.jobs.filter((job) => job.status === "paused").length;
+
+  const visibleJobs = useMemo(() => {
+    const query = props.expanded ? search.trim().toLowerCase() : "";
+    const filtered = !query
+      ? props.jobs
+      : props.jobs.filter((job) => {
+          if (job.title.toLowerCase().includes(query)) return true;
+          if (job.detail.toLowerCase().includes(query)) return true;
+          if (job.kind.toLowerCase().includes(query)) return true;
+          if (
+            job.items.some(
+              (item) =>
+                item.title.toLowerCase().includes(query) ||
+                item.channel.toLowerCase().includes(query),
+            )
+          ) {
+            return true;
+          }
+          return false;
+        });
+
+    return [...filtered].sort(
+      (a, b) => JOB_STATUS_ORDER[a.status] - JOB_STATUS_ORDER[b.status],
+    );
+  }, [props.expanded, props.jobs, search]);
 
   return (
     <div className="flex min-h-[280px] flex-col">
@@ -726,6 +774,30 @@ export function QueuePanel(props: QueuePanelProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {props.expanded && (
+            <label className="relative flex items-center">
+              <Search size={13} className="pointer-events-none absolute left-2.5 text-muted-foreground" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search downloads…"
+                aria-label="Search downloads"
+                className="h-8 w-56 rounded-xl border border-white/12 bg-black/25 pr-7 pl-8 text-xs text-foreground placeholder:text-muted-foreground/70 transition-colors focus:border-primary/60 focus:bg-black/35 focus:outline-none max-sm:w-44"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  aria-label="Clear search"
+                  className="absolute right-1.5 cursor-pointer rounded-md p-1 text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </label>
+          )}
+
           <div
             className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.04] px-2.5 py-1 text-[11px] text-muted-foreground"
             title="Number of playlist videos downloaded at the same time"
@@ -770,7 +842,7 @@ export function QueuePanel(props: QueuePanelProps) {
         </div>
       )}
 
-      {props.jobs.length > 0 ? (
+      {visibleJobs.length > 0 ? (
         <div
           className={
             props.expanded
@@ -778,7 +850,7 @@ export function QueuePanel(props: QueuePanelProps) {
               : "flex max-h-[62vh] flex-col overflow-y-auto pr-1 [scrollbar-width:thin]"
           }
         >
-          {props.jobs.map((job) => (
+          {visibleJobs.map((job) => (
             <QueueItem
               key={job.id}
               job={job}
@@ -796,6 +868,23 @@ export function QueuePanel(props: QueuePanelProps) {
               onInspectError={setErrorTarget}
             />
           ))}
+        </div>
+      ) : props.jobs.length > 0 && search.trim() ? (
+        <div className="queue-empty">
+          <span className="empty-rings">
+            <Search size={20} />
+          </span>
+          <strong>No matching downloads</strong>
+          <small>Nothing in your queue matches &ldquo;{search.trim()}&rdquo;.</small>
+          <Button
+            variant="ghost"
+            size="sm"
+            type="button"
+            onClick={() => setSearch("")}
+            className="mt-2 text-xs"
+          >
+            Clear search
+          </Button>
         </div>
       ) : (
         <div className="queue-empty">

@@ -140,6 +140,43 @@ struct AppSettings {
     cookies_file: Option<String>,
 }
 
+const ALL_ENGINE_IDS: [&str; 4] = ["yt-dlp", "youtubejs", "ytdl_core", "rust_native"];
+
+fn engine_display_name(id: &str) -> &'static str {
+    match id {
+        "yt-dlp" => "yt-dlp",
+        "youtubejs" => "YouTube.js",
+        "ytdl_core" => "ytdl-core",
+        "rust_native" => "Rust Native",
+        _ => "yt-dlp",
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineMetric {
+    pub successes: u32,
+    pub failures: u32,
+    pub consecutive_failures: u32,
+    pub avg_speed_bps: f64,
+    pub avg_duration_ms: f64,
+    pub last_used_ms: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStatusView {
+    pub id: String,
+    pub name: String,
+    pub rank: usize,
+    pub score: f64,
+    pub successes: u32,
+    pub failures: u32,
+    pub consecutive_failures: u32,
+    pub avg_speed_bps: f64,
+    pub is_primary: bool,
+}
+
 /// All running downloads, keyed by job id.
 #[derive(Default)]
 pub struct Running {
@@ -149,6 +186,172 @@ pub struct Running {
     relax_ssl: Arc<AtomicBool>,
     proxy: Arc<Mutex<Option<String>>>,
     cookies_file: Arc<Mutex<Option<String>>>,
+    engine_stats: Arc<Mutex<HashMap<String, EngineMetric>>>,
+}
+
+fn engine_stats_file(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|path| path.join("engine-stats.json"))
+        .map_err(|error| format!("Could not find the app data folder: {error}"))
+}
+
+fn load_engine_stats(app: &AppHandle) -> HashMap<String, EngineMetric> {
+    let Ok(path) = engine_stats_file(app) else {
+        return HashMap::new();
+    };
+    let Ok(contents) = fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&contents).unwrap_or_default()
+}
+
+fn save_engine_stats(app: &AppHandle, stats: &HashMap<String, EngineMetric>) {
+    if let Ok(path) = engine_stats_file(app) {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(stats) {
+            let _ = fs::write(path, json);
+        }
+    }
+}
+
+fn compute_engine_score(id: &str, metric: &EngineMetric) -> f64 {
+    let reliability =
+        (metric.successes as f64 + 1.5) / (metric.successes as f64 + metric.failures as f64 + 2.0);
+    let penalty = if metric.consecutive_failures > 0 {
+        0.42_f64.powi(metric.consecutive_failures.min(4) as i32)
+    } else {
+        1.0
+    };
+    let speed_bonus = if metric.avg_speed_bps > 0.0 {
+        0.38 * (metric.avg_speed_bps / (metric.avg_speed_bps + 1_500_000.0))
+    } else {
+        0.0
+    };
+    // Slight initial preference for yt-dlp when untried because it embeds metadata & thumbnails cleanly.
+    let tie_breaker = match id {
+        "yt-dlp" => 0.03,
+        "youtubejs" => 0.02,
+        "rust_native" => 0.01,
+        _ => 0.0,
+    };
+    (reliability * penalty) + speed_bonus + tie_breaker
+}
+
+fn build_engine_status_views(stats: &HashMap<String, EngineMetric>) -> Vec<EngineStatusView> {
+    let mut ranked: Vec<(&str, EngineMetric, f64)> = ALL_ENGINE_IDS
+        .iter()
+        .map(|&id| {
+            let metric = stats.get(id).cloned().unwrap_or_default();
+            let score = compute_engine_score(id, &metric);
+            (id, metric, score)
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+
+    ranked
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (id, metric, score))| EngineStatusView {
+            id: id.to_string(),
+            name: engine_display_name(id).to_string(),
+            rank: idx + 1,
+            score: (score * 100.0).round() / 100.0,
+            successes: metric.successes,
+            failures: metric.failures,
+            consecutive_failures: metric.consecutive_failures,
+            avg_speed_bps: metric.avg_speed_bps,
+            is_primary: idx == 0,
+        })
+        .collect()
+}
+
+fn ranked_engine_ids(stats: &Arc<Mutex<HashMap<String, EngineMetric>>>) -> Vec<&'static str> {
+    let guard = stats.lock().ok();
+    let map = guard.as_deref();
+    let mut list: Vec<(&'static str, f64)> = ALL_ENGINE_IDS
+        .iter()
+        .map(|&id| {
+            let metric = map.and_then(|m| m.get(id)).cloned().unwrap_or_default();
+            (id, compute_engine_score(id, &metric))
+        })
+        .collect();
+    list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    list.into_iter().map(|(id, _)| id).collect()
+}
+
+fn record_engine_outcome(
+    app: &AppHandle,
+    stats: &Arc<Mutex<HashMap<String, EngineMetric>>>,
+    engine_id: &str,
+    succeeded: bool,
+    speed_bps: Option<f64>,
+    elapsed_ms: f64,
+) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+
+    let views = {
+        let Ok(mut guard) = stats.lock() else {
+            return;
+        };
+        let entry = guard.entry(engine_id.to_string()).or_default();
+        entry.last_used_ms = now_ms;
+        if succeeded {
+            entry.successes = entry.successes.saturating_add(1);
+            entry.consecutive_failures = 0;
+            if let Some(speed) = speed_bps.filter(|s| s.is_finite() && *s > 0.0) {
+                entry.avg_speed_bps = if entry.avg_speed_bps > 0.0 {
+                    entry.avg_speed_bps * 0.65 + speed * 0.35
+                } else {
+                    speed
+                };
+            }
+            if elapsed_ms.is_finite() && elapsed_ms > 0.0 {
+                entry.avg_duration_ms = if entry.avg_duration_ms > 0.0 {
+                    entry.avg_duration_ms * 0.7 + elapsed_ms * 0.3
+                } else {
+                    elapsed_ms
+                };
+            }
+        } else {
+            entry.failures = entry.failures.saturating_add(1);
+            entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        }
+        save_engine_stats(app, &guard);
+        build_engine_status_views(&guard)
+    };
+
+    let _ = app.emit("engine-stats-updated", views);
+}
+
+#[tauri::command]
+fn get_engine_stats(state: State<'_, Running>) -> Vec<EngineStatusView> {
+    let guard = state.engine_stats.lock().ok();
+    match guard.as_deref() {
+        Some(map) => build_engine_status_views(map),
+        None => build_engine_status_views(&HashMap::new()),
+    }
+}
+
+#[tauri::command]
+fn reset_engine_stats(app: AppHandle, state: State<'_, Running>) -> Vec<EngineStatusView> {
+    let views = {
+        if let Ok(mut guard) = state.engine_stats.lock() {
+            guard.clear();
+            save_engine_stats(&app, &guard);
+            build_engine_status_views(&guard)
+        } else {
+            build_engine_status_views(&HashMap::new())
+        }
+    };
+    let _ = app.emit("engine-stats-updated", views.clone());
+    views
 }
 
 fn settings_file(app: &AppHandle) -> Result<PathBuf, String> {
@@ -320,6 +523,80 @@ fn has_youtube_auth_cookie(cookies: &[(String, tauri::webview::Cookie<'_>)]) -> 
     })
 }
 
+fn normalize_netscape_domain(domain: &str, name: &str) -> (String, &'static str) {
+    let trimmed = domain.trim();
+    let bare = trimmed.trim_start_matches('.');
+    // RFC 6265bis: __Host- cookies must always be host-only (no leading dot, include_subdomains=FALSE).
+    if name.starts_with("__Host-") {
+        return (bare.to_string(), "FALSE");
+    }
+    if trimmed.starts_with('.') {
+        return (trimmed.to_string(), "TRUE");
+    }
+    // `cookie::Cookie::domain()` strips the leading dot from domain cookies (e.g. `.youtube.com`
+    // becomes `youtube.com`). Without a leading dot and `TRUE`, yt-dlp/http.cookiejar treats them
+    // as host-only and will NOT send them to `www.youtube.com` or `m.youtube.com`.
+    let lower = bare.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "youtube.com" | "google.com" | "youtu.be" | "googlevideo.com"
+    ) {
+        return (format!(".{lower}"), "TRUE");
+    }
+    (trimmed.to_string(), "FALSE")
+}
+
+/// Repairs legacy managed `youtube-cookies.txt` files where apex domains (`youtube.com`,
+/// `google.com`) were exported as host-only (`FALSE`), preventing yt-dlp from sending auth
+/// cookies to `www.youtube.com`.
+fn repair_netscape_cookies_file(path: &str) {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return;
+    };
+    let mut changed = false;
+    let mut out = String::with_capacity(contents.len() + 64);
+
+    for raw_line in contents.lines() {
+        let trimmed = raw_line.trim_end_matches('\r');
+        let (prefix, body) = if let Some(rest) = trimmed.strip_prefix("#HttpOnly_") {
+            ("#HttpOnly_", rest)
+        } else {
+            ("", trimmed)
+        };
+
+        if body.is_empty() || body.starts_with('#') {
+            out.push_str(trimmed);
+            out.push('\n');
+            continue;
+        }
+
+        let cols: Vec<&str> = body.split('\t').collect();
+        if cols.len() >= 7 {
+            let (norm_domain, norm_subdomains) = normalize_netscape_domain(cols[0], cols[5]);
+            if norm_domain != cols[0] || norm_subdomains != cols[1] {
+                changed = true;
+                out.push_str(prefix);
+                out.push_str(&norm_domain);
+                out.push('\t');
+                out.push_str(norm_subdomains);
+                for col in &cols[2..] {
+                    out.push('\t');
+                    out.push_str(col);
+                }
+                out.push('\n');
+                continue;
+            }
+        }
+
+        out.push_str(trimmed);
+        out.push('\n');
+    }
+
+    if changed {
+        let _ = fs::write(path, out);
+    }
+}
+
 fn write_netscape_cookies_file(
     app: &AppHandle,
     cookies: &[(String, tauri::webview::Cookie<'_>)],
@@ -344,15 +621,15 @@ fn write_netscape_cookies_file(
     );
 
     let mut seen = HashSet::new();
-    for (domain, c) in filtered {
+    for (raw_domain, c) in filtered {
         let path_str = c.path().unwrap_or("/");
         let name = c.name();
+        let (domain, include_subdomains) = normalize_netscape_domain(raw_domain, name);
         let dedup_key = format!("{domain}\t{path_str}\t{name}");
         if !seen.insert(dedup_key) {
             continue;
         }
 
-        let include_subdomains = if domain.starts_with('.') { "TRUE" } else { "FALSE" };
         let secure = if c.secure().unwrap_or(false) { "TRUE" } else { "FALSE" };
         let expires = c
             .expires_datetime()
@@ -578,6 +855,9 @@ pub(crate) struct DownloadLog {
     pub(crate) total: Option<u32>,
     pub(crate) last_error: Option<String>,
     pub(crate) failures: Vec<String>,
+    pub(crate) speed_sum: f64,
+    pub(crate) speed_samples: u32,
+    pub(crate) max_bytes: u64,
 }
 
 pub(crate) fn base_command(program: &str) -> Command {
@@ -924,6 +1204,25 @@ pub(crate) fn track_line(
     raw: &str,
 ) {
     let line = raw.trim();
+
+    if let Some(rest) = line.strip_prefix("@@") {
+        let mut parts = rest.split("@@");
+        let _percent = parts.next();
+        let _title = parts.next();
+        let downloaded_bytes = parts.next().and_then(parse_opt_u64);
+        let _total_bytes = parts.next();
+        let speed = parts.next().and_then(parse_opt_f64);
+        if let Ok(mut state) = log.lock() {
+            if let Some(dl) = downloaded_bytes {
+                state.max_bytes = state.max_bytes.max(dl);
+            }
+            if let Some(spd) = speed.filter(|s| *s > 0.0) {
+                state.speed_sum += spd;
+                state.speed_samples = state.speed_samples.saturating_add(1);
+            }
+        }
+        return;
+    }
 
     if let Some(rest) = line.strip_prefix("[download] Downloading item ") {
         let mut parts = rest.split(" of ");
@@ -1705,7 +2004,11 @@ fn start_download(
         "--js-runtimes".into(),
         format!("deno:{deno}"),
         "--concurrent-fragments".into(),
-        "4".into(),
+        "8".into(),
+        "--http-chunk-size".into(),
+        "10M".into(),
+        "--buffer-size".into(),
+        "16K".into(),
         "--retries".into(),
         "4".into(),
         "--fragment-retries".into(),
@@ -1776,22 +2079,31 @@ fn start_download(
         .map_err(|_| "The downloader is busy.")?
         .remove(&job_id);
     let initial_start = start_index.unwrap_or(1).max(1);
-    let first = spawn_attempt(
-        &app,
-        &state.children,
-        &download_log,
-        &job_id,
-        &ytdlp,
-        &args,
-        &url,
-        initial_start,
-    )?;
+    let single_track = !is_playlist || item_index.is_some();
+    let ranked = ranked_engine_ids(&state.engine_stats);
+    let start_with_ytdlp = !single_track || ranked.first().copied() == Some("yt-dlp");
+
+    let first = if start_with_ytdlp {
+        Some(spawn_attempt(
+            &app,
+            &state.children,
+            &download_log,
+            &job_id,
+            &ytdlp,
+            &args,
+            &url,
+            initial_start,
+        )?)
+    } else {
+        None
+    };
 
     let base_args = args.clone();
     let children = state.children.clone();
     let cancelled = state.cancelled.clone();
     let paused = state.paused.clone();
     let relax_ssl = state.relax_ssl.clone();
+    let engine_stats = state.engine_stats.clone();
     let watcher_job_id = job_id.clone();
     let destination_for_watcher = destination.clone();
     let mode_for_watcher = mode.clone();
@@ -1803,80 +2115,101 @@ fn start_download(
     };
     std::thread::spawn(move || {
         let job_id = watcher_job_id;
-        let mut attempt = first;
-        let mut args = args;
-        let mut base_args = base_args;
-        let mut retried_ssl = args.iter().any(|arg| arg == "--no-check-certificates");
-        let mut fallback_stage: usize = 0;
-
-        let result = loop {
-            let Some(result) = wait_for_exit(&children, &job_id) else {
-                return;
-            };
-            if let Some(thread) = attempt.stdout_thread.take() {
-                let _ = thread.join();
-            }
-            if let Some(thread) = attempt.stderr_thread.take() {
-                let _ = thread.join();
-            }
-
-            let was_cancelled = cancelled
+        let check_cancelled = || {
+            cancelled
                 .lock()
                 .map(|set| set.contains(&job_id))
-                .unwrap_or(false);
-            let was_paused = paused
+                .unwrap_or(false)
+        };
+        let check_paused = || {
+            paused
                 .lock()
                 .map(|set| set.contains(&job_id))
-                .unwrap_or(false);
-            let succeeded = matches!(&result, Ok(status) if status.success());
+                .unwrap_or(false)
+        };
 
-            if !was_cancelled && !was_paused && !succeeded && !retried_ssl {
-                let ssl_failed = download_log
-                    .lock()
-                    .map(|log| {
-                        log.last_error
-                            .as_deref()
-                            .is_some_and(is_ssl_cert_error)
-                    })
-                    .unwrap_or(false);
-                if ssl_failed {
-                    retried_ssl = true;
-                    relax_ssl.store(true, Ordering::Relaxed);
-                    args.push("--no-check-certificates".into());
-                    base_args.push("--no-check-certificates".into());
-                    if let Ok(mut log) = download_log.lock() {
-                        log.last_error = None;
-                        log.failures.clear();
-                    }
-                    if let Ok(next) = spawn_attempt(
-                        &app,
-                        &children,
-                        &download_log,
-                        &job_id,
-                        &ytdlp,
-                        &args,
-                        &url,
-                        initial_start,
-                    ) {
-                        attempt = next;
-                        continue;
-                    }
+        let sample_speed = |log: &Arc<Mutex<DownloadLog>>, elapsed_secs: f64| -> Option<f64> {
+            log.lock().ok().and_then(|g| {
+                if g.speed_samples > 0 {
+                    Some(g.speed_sum / g.speed_samples as f64)
+                } else if g.max_bytes > 0 && elapsed_secs > 0.1 {
+                    Some(g.max_bytes as f64 / elapsed_secs)
+                } else {
+                    None
                 }
-            }
+            })
+        };
 
-            // Try alternate yt-dlp player clients before switching engines.
-            if !was_cancelled && !was_paused && !succeeded && fallback_stage < 2 {
-                let perm = download_log
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.last_error.clone());
-                if !fallback_engines::is_permanent_failure(perm.as_deref()) {
-                    fallback_stage += 1;
-                    if let Some((status_msg, next_args)) =
-                        build_fallback_args(&base_args, fallback_stage, audio)
-                    {
-                        let _ = app.emit("progress", Progress::new(&job_id, "line", status_msg));
-                        args = next_args;
+        let run_ytdlp_pipeline = |initial_attempt: Option<Attempt>,
+                                  rank_pos: usize,
+                                  args_in: Vec<String>,
+                                  base_args_in: Vec<String>|
+         -> Result<std::process::ExitStatus, String> {
+            let started = std::time::Instant::now();
+            if initial_attempt.is_none() {
+                let _ = app.emit(
+                    "progress",
+                    Progress::new(
+                        &job_id,
+                        "line",
+                        format!("[Engine {rank_pos}/4 · yt-dlp] Using yt-dlp engine…"),
+                    ),
+                );
+            }
+            if let Ok(mut g) = download_log.lock() {
+                g.last_error = None;
+                g.failures.clear();
+                g.speed_sum = 0.0;
+                g.speed_samples = 0;
+                g.max_bytes = 0;
+            }
+            let mut args = args_in;
+            let mut base_args = base_args_in;
+            let mut attempt = match initial_attempt {
+                Some(a) => a,
+                None => spawn_attempt(
+                    &app,
+                    &children,
+                    &download_log,
+                    &job_id,
+                    &ytdlp,
+                    &args,
+                    &url,
+                    initial_start,
+                )?,
+            };
+            let mut retried_ssl = args.iter().any(|arg| arg == "--no-check-certificates");
+            let mut fallback_stage: usize = 0;
+
+            let result = loop {
+                let Some(result) = wait_for_exit(&children, &job_id) else {
+                    return Err("Download was stopped.".into());
+                };
+                if let Some(thread) = attempt.stdout_thread.take() {
+                    let _ = thread.join();
+                }
+                if let Some(thread) = attempt.stderr_thread.take() {
+                    let _ = thread.join();
+                }
+
+                let was_cancelled = check_cancelled();
+                let was_paused = check_paused();
+                let succeeded = matches!(&result, Ok(status) if status.success());
+
+                if !was_cancelled && !was_paused && !succeeded && !retried_ssl {
+                    let ssl_failed = download_log
+                        .lock()
+                        .map(|log| {
+                            log.last_error
+                                .as_deref()
+                                .is_some_and(is_ssl_cert_error)
+                        })
+                        .unwrap_or(false);
+                    if ssl_failed {
+                        retried_ssl = true;
+                        relax_ssl.store(true, Ordering::Relaxed);
+                        args.push("--no-check-certificates".into());
+                        base_args.push("--no-check-certificates".into());
                         if let Ok(mut log) = download_log.lock() {
                             log.last_error = None;
                             log.failures.clear();
@@ -1896,66 +2229,106 @@ fn start_download(
                         }
                     }
                 }
-            }
 
-            // yt-dlp died before the last playlist item: restart from the next one.
-            if is_playlist && !was_cancelled && !was_paused && !succeeded {
-                let (last, total) = download_log
-                    .lock()
-                    .map(|log| (log.current_index, log.total))
-                    .unwrap_or((None, None));
-                let reached_end = total.is_some_and(|count| last.unwrap_or(0) >= count);
-                if let Some(last) = last {
-                    if !reached_end {
-                        if let Ok(next) = spawn_attempt(
-                            &app,
-                            &children,
-                            &download_log,
-                            &job_id,
-                            &ytdlp,
-                            &args,
-                            &url,
-                            last + 1,
-                        ) {
-                            attempt = next;
-                            continue;
+                // Try alternate yt-dlp player clients before switching engines.
+                if !was_cancelled && !was_paused && !succeeded && fallback_stage < 2 {
+                    let perm = download_log
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.last_error.clone());
+                    if !fallback_engines::is_permanent_failure(perm.as_deref()) {
+                        fallback_stage += 1;
+                        if let Some((status_msg, next_args)) =
+                            build_fallback_args(&base_args, fallback_stage, audio)
+                        {
+                            let _ =
+                                app.emit("progress", Progress::new(&job_id, "line", status_msg));
+                            args = next_args;
+                            if let Ok(mut log) = download_log.lock() {
+                                log.last_error = None;
+                                log.failures.clear();
+                            }
+                            if let Ok(next) = spawn_attempt(
+                                &app,
+                                &children,
+                                &download_log,
+                                &job_id,
+                                &ytdlp,
+                                &args,
+                                &url,
+                                initial_start,
+                            ) {
+                                attempt = next;
+                                continue;
+                            }
                         }
                     }
                 }
+
+                // yt-dlp died before the last playlist item: restart from the next one.
+                if is_playlist && !was_cancelled && !was_paused && !succeeded {
+                    let (last, total) = download_log
+                        .lock()
+                        .map(|log| (log.current_index, log.total))
+                        .unwrap_or((None, None));
+                    let reached_end = total.is_some_and(|count| last.unwrap_or(0) >= count);
+                    if let Some(last) = last {
+                        if !reached_end {
+                            if let Ok(next) = spawn_attempt(
+                                &app,
+                                &children,
+                                &download_log,
+                                &job_id,
+                                &ytdlp,
+                                &args,
+                                &url,
+                                last + 1,
+                            ) {
+                                attempt = next;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                break result;
+            };
+
+            let elapsed = started.elapsed();
+            let succeeded = matches!(&result, Ok(status) if status.success());
+            let err_text = download_log
+                .lock()
+                .ok()
+                .and_then(|g| g.last_error.clone());
+            if !check_cancelled() && !check_paused() {
+                if succeeded {
+                    record_engine_outcome(
+                        &app,
+                        &engine_stats,
+                        "yt-dlp",
+                        true,
+                        sample_speed(&download_log, elapsed.as_secs_f64()),
+                        elapsed.as_secs_f64() * 1000.0,
+                    );
+                } else if !fallback_engines::is_permanent_failure(err_text.as_deref()) {
+                    record_engine_outcome(
+                        &app,
+                        &engine_stats,
+                        "yt-dlp",
+                        false,
+                        None,
+                        elapsed.as_secs_f64() * 1000.0,
+                    );
+                }
             }
-            break result;
+
+            result.map_err(|e| format!("yt-dlp failed: {e}"))
         };
 
-        let ytdlp_succeeded = matches!(&result, Ok(status) if status.success());
-        let check_cancelled = || {
-            cancelled
-                .lock()
-                .map(|set| set.contains(&job_id))
-                .unwrap_or(false)
-        };
-        let check_paused = || {
-            paused
-                .lock()
-                .map(|set| set.contains(&job_id))
-                .unwrap_or(false)
-        };
+        let mut winning_engine: Option<&'static str> = None;
+        let mut engine_errors: Vec<String> = Vec::new();
+        let mut ytdlp_result: Option<Result<std::process::ExitStatus, String>> = None;
 
-        let initial_ytdlp_error = download_log
-            .lock()
-            .ok()
-            .and_then(|log| log.last_error.clone());
-
-        // Hand off single videos and per-item playlist tracks to Engines 2, 3, and 4 when yt-dlp fails.
-        let mut fallback_engine_used: Option<&'static str> = None;
-        let mut fallback_chain_error: Option<String> = None;
-        let single_track = !is_playlist || item_index.is_some();
-
-        if single_track
-            && !ytdlp_succeeded
-            && !check_cancelled()
-            && !check_paused()
-            && !fallback_engines::is_permanent_failure(initial_ytdlp_error.as_deref())
-        {
+        if single_track {
             let fb_ctx = fallback_engines::FallbackContext {
                 app: app.clone(),
                 children: children.clone(),
@@ -1975,10 +2348,86 @@ fn start_download(
                 cookies_file: cookies_setting,
                 relax_ssl: relax_ssl.load(Ordering::Relaxed),
             };
-            match fallback_engines::run_multi_engine_fallbacks(&fb_ctx, &download_log) {
-                Ok(engine_name) => fallback_engine_used = Some(engine_name),
-                Err(err) => fallback_chain_error = Some(err),
+
+            let mut first_attempt = first;
+            for (idx, engine_id) in ranked.iter().enumerate() {
+                if check_cancelled() || check_paused() {
+                    break;
+                }
+                let rank_pos = idx + 1;
+                if *engine_id == "yt-dlp" {
+                    let res = run_ytdlp_pipeline(
+                        first_attempt.take(),
+                        rank_pos,
+                        args.clone(),
+                        base_args.clone(),
+                    );
+                    let ok = matches!(&res, Ok(status) if status.success());
+                    if ok {
+                        winning_engine = Some("yt-dlp");
+                        ytdlp_result = Some(res);
+                        break;
+                    }
+                    let err_msg = download_log
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.last_error.clone())
+                        .or_else(|| res.as_ref().err().cloned())
+                        .unwrap_or_else(|| "yt-dlp exited with an error".into());
+                    let is_perm = fallback_engines::is_permanent_failure(Some(&err_msg));
+                    engine_errors.push(format!("yt-dlp: {err_msg}"));
+                    ytdlp_result = Some(res);
+                    if is_perm {
+                        break;
+                    }
+                } else {
+                    let started = std::time::Instant::now();
+                    match fallback_engines::run_fallback_engine(
+                        &fb_ctx,
+                        engine_id,
+                        rank_pos,
+                        &download_log,
+                    ) {
+                        Ok(engine_name) => {
+                            let elapsed = started.elapsed();
+                            record_engine_outcome(
+                                &app,
+                                &engine_stats,
+                                engine_id,
+                                true,
+                                sample_speed(&download_log, elapsed.as_secs_f64()),
+                                elapsed.as_secs_f64() * 1000.0,
+                            );
+                            winning_engine = Some(engine_name);
+                            break;
+                        }
+                        Err(err) => {
+                            let elapsed = started.elapsed();
+                            let is_perm = fallback_engines::is_permanent_failure(Some(&err));
+                            if !check_cancelled() && !check_paused() && !is_perm {
+                                record_engine_outcome(
+                                    &app,
+                                    &engine_stats,
+                                    engine_id,
+                                    false,
+                                    None,
+                                    elapsed.as_secs_f64() * 1000.0,
+                                );
+                            }
+                            engine_errors.push(format!("{}: {err}", engine_display_name(engine_id)));
+                            if is_perm {
+                                break;
+                            }
+                        }
+                    }
+                }
             }
+        } else {
+            let res = run_ytdlp_pipeline(first, 1, args, base_args);
+            if matches!(&res, Ok(status) if status.success()) {
+                winning_engine = Some("yt-dlp");
+            }
+            ytdlp_result = Some(res);
         }
 
         let was_cancelled = cancelled
@@ -2015,13 +2464,25 @@ fn start_download(
                 "Stopped. Completed files were kept.".to_string(),
                 None,
             )
-        } else if let Some(engine_name) = fallback_engine_used {
-            ("done", format!("Saved via {engine_name}."), None)
+        } else if let Some(engine_name) = winning_engine {
+            if engine_name == "yt-dlp" {
+                ("done", "Saved via yt-dlp.".to_string(), None)
+            } else {
+                ("done", format!("Saved via {engine_name}."), None)
+            }
+        } else if !is_playlist && !engine_errors.is_empty() {
+            (
+                "error",
+                format!("Download failed: {}", engine_errors.join(" | ")),
+                None,
+            )
         } else {
-            match result {
-                Ok(status) if status.success() => ("done", "Your download is ready.".to_string(), None),
+            match ytdlp_result {
+                Some(Ok(status)) if status.success() => {
+                    ("done", "Your download is ready.".to_string(), None)
+                }
                 // Reached the end, only some videos failed => finish and list them.
-                Ok(_) if !failures.is_empty() && !all_failed && reached_end => (
+                Some(Ok(_)) if !failures.is_empty() && !all_failed && reached_end => (
                     "done",
                     format!(
                         "Finished. {} video(s) were skipped because of errors.",
@@ -2029,16 +2490,9 @@ fn start_download(
                     ),
                     Some(failures),
                 ),
-                Ok(status) => {
-                    let mut parts = Vec::new();
-                    if let Some(ref yt_err) = initial_ytdlp_error {
-                        parts.push(format!("yt-dlp: {yt_err}"));
-                    }
-                    if let Some(ref fb_err) = fallback_chain_error {
-                        parts.push(fb_err.clone());
-                    }
-                    let detail = if !parts.is_empty() {
-                        parts.join(" | ")
+                Some(Ok(status)) => {
+                    let detail = if !engine_errors.is_empty() {
+                        engine_errors.join(" | ")
                     } else {
                         last_error.unwrap_or_else(|| {
                             format!("All 4 engines failed (last status: {status}).")
@@ -2046,7 +2500,26 @@ fn start_download(
                     };
                     ("error", format!("Download failed: {detail}"), None)
                 }
-                Err(error) => ("error", format!("yt-dlp failed: {error}"), None),
+                Some(Err(error)) => {
+                    let detail = if !engine_errors.is_empty() {
+                        engine_errors.join(" | ")
+                    } else {
+                        error
+                    };
+                    ("error", format!("Download failed: {detail}"), None)
+                }
+                None => (
+                    "error",
+                    format!(
+                        "Download failed: {}",
+                        if engine_errors.is_empty() {
+                            last_error.unwrap_or_else(|| "All 4 engines failed.".into())
+                        } else {
+                            engine_errors.join(" | ")
+                        }
+                    ),
+                    None,
+                ),
             }
         };
         let _ = app.emit(
@@ -2217,9 +2690,18 @@ pub fn run() {
                     .map(|p| p.to_string_lossy().to_string())
             });
             if let Some(saved_cookies) = resolved_cookies {
+                if let Ok(managed) = managed_cookies_file(app.handle()) {
+                    if PathBuf::from(&saved_cookies) == managed {
+                        repair_netscape_cookies_file(&saved_cookies);
+                    }
+                }
                 if let Ok(mut guard) = state.cookies_file.lock() {
                     *guard = Some(saved_cookies);
                 }
+            }
+            let loaded_stats = load_engine_stats(app.handle());
+            if let Ok(mut guard) = state.engine_stats.lock() {
+                *guard = loaded_stats;
             }
             Ok(())
         })
@@ -2230,6 +2712,8 @@ pub fn run() {
             set_proxy,
             get_cookies_file,
             set_cookies_file,
+            get_engine_stats,
+            reset_engine_stats,
             open_youtube_login,
             sync_youtube_login_cookies,
             setup_tools,

@@ -3,7 +3,7 @@
 import { CSSProperties, FormEvent } from "react";
 import {
   CircleNotch, DownloadSimple, FolderOpen, Leaf, LinkSimple, ShieldCheck,
-  Stop, WarningCircle, X, YoutubeLogo,
+  Stop, WarningCircle, X,
 } from "@phosphor-icons/react";
 import { Botanicals } from "./botanicals";
 import { Format } from "@/src/lib/types";
@@ -39,7 +39,9 @@ export function DownloadCard({
   return (
     <section className="card glass liquid-glass-card download-stone" aria-label="Download a YouTube video">
       <Botanicals className="card-botanicals top-growth" />
-      <div className="card-symbol"><YoutubeLogo size={32} weight="fill" /></div>
+      <div className="card-symbol">
+        <img src="/logo.png" alt="Forest Download logo" className="size-9 object-contain" />
+      </div>
       <div className={`badge badge-sm badge-outline engine-chip ${missingTools ? "warning" : ""}`}><span />{engineLabel}</div>
 
       {!desktop && (

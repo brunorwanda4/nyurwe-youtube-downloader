@@ -280,7 +280,8 @@ fn load_cookie_header(cookies_file: Option<&str>) -> Option<String> {
         return None;
     }
     let contents = fs::read_to_string(path).ok()?;
-    let mut pairs = Vec::new();
+    let mut yt_cookies: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut google_cookies: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for raw_line in contents.lines() {
         let line = raw_line.trim();
         if line.is_empty() || (line.starts_with('#') && !line.starts_with("#HttpOnly_")) {
@@ -291,16 +292,27 @@ fn load_cookie_header(cookies_file: Option<&str>) -> Option<String> {
         if cols.len() < 7 {
             continue;
         }
-        let domain = cols[0];
-        if !domain.contains("youtube.com") && !domain.contains("google.com") {
-            continue;
-        }
+        let domain = cols[0].trim_start_matches('.').to_ascii_lowercase();
         let name = cols[5].trim();
         let value = cols[6].trim();
-        if !name.is_empty() {
-            pairs.push(format!("{name}={value}"));
+        if name.is_empty() {
+            continue;
+        }
+        if domain == "youtube.com" || domain.ends_with(".youtube.com") {
+            yt_cookies.insert(name.to_string(), value.to_string());
+        } else if domain == "google.com" || domain.ends_with(".google.com") {
+            google_cookies.insert(name.to_string(), value.to_string());
         }
     }
+    let source = if !yt_cookies.is_empty() {
+        yt_cookies
+    } else {
+        google_cookies
+    };
+    let pairs: Vec<String> = source
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
     (!pairs.is_empty()).then(|| pairs.join("; "))
 }
 
@@ -907,50 +919,68 @@ fn run_rust_innertube_engine(ctx: &FallbackContext) -> Result<(), String> {
     Err(last_error)
 }
 
+/// Runs a single fallback engine by ID (`"youtubejs"`, `"ytdl_core"`, or `"rust_native"`),
+/// returning its display name on success.
+pub fn run_fallback_engine(
+    ctx: &FallbackContext,
+    engine_id: &str,
+    rank_pos: usize,
+    log: &Arc<Mutex<DownloadLog>>,
+) -> Result<&'static str, String> {
+    if is_stopped(ctx) {
+        return Err("Stopped".into());
+    }
+    if let Ok(mut guard) = log.lock() {
+        guard.last_error = None;
+        guard.failures.clear();
+        guard.speed_sum = 0.0;
+        guard.speed_samples = 0;
+        guard.max_bytes = 0;
+    }
+    match engine_id {
+        "youtubejs" => {
+            emit_engine_switch(
+                ctx,
+                &format!("[Engine {rank_pos}/4 · YouTube.js] Using YouTube.js engine…"),
+            );
+            run_deno_engine(ctx, "youtubejs", log)?;
+            Ok("YouTube.js")
+        }
+        "ytdl_core" => {
+            emit_engine_switch(
+                ctx,
+                &format!("[Engine {rank_pos}/4 · ytdl-core] Using ytdl-core engine…"),
+            );
+            run_deno_engine(ctx, "ytdl_core", log)?;
+            Ok("ytdl-core")
+        }
+        "rust_native" => {
+            emit_engine_switch(
+                ctx,
+                &format!("[Engine {rank_pos}/4 · Rust Native] Using Rust native engine…"),
+            );
+            run_rust_innertube_engine(ctx)?;
+            Ok("Rust Native")
+        }
+        other => Err(format!("Unknown engine: {other}")),
+    }
+}
+
 /// Runs Engine 2 (YouTube.js), Engine 3 (@distube/ytdl-core), and Engine 4 (Native Rust InnerTube)
 /// sequentially when Engine 1 (yt-dlp) fails on a video/track.
+#[allow(dead_code)]
 pub fn run_multi_engine_fallbacks(
     ctx: &FallbackContext,
     log: &Arc<Mutex<DownloadLog>>,
 ) -> Result<&'static str, String> {
     let mut errors = Vec::new();
-
-    // Engine 2: YouTube.js (InnerTube via Deno)
-    if !is_stopped(ctx) {
-        emit_engine_switch(ctx, "[Engine 2/4 · YouTube.js] Switching to YouTube.js engine…");
-        if let Ok(mut guard) = log.lock() {
-            guard.last_error = None;
-            guard.failures.clear();
+    for (idx, engine_id) in ["youtubejs", "ytdl_core", "rust_native"].iter().enumerate() {
+        if is_stopped(ctx) {
+            break;
         }
-        match run_deno_engine(ctx, "youtubejs", log) {
-            Ok(()) => return Ok("YouTube.js"),
-            Err(err) => errors.push(format!("YouTube.js: {err}")),
-        }
-    }
-
-    // Engine 3: @distube/ytdl-core (via Deno)
-    if !is_stopped(ctx) {
-        emit_engine_switch(ctx, "[Engine 3/4 · ytdl-core] Switching to ytdl-core engine…");
-        if let Ok(mut guard) = log.lock() {
-            guard.last_error = None;
-            guard.failures.clear();
-        }
-        match run_deno_engine(ctx, "ytdl_core", log) {
-            Ok(()) => return Ok("ytdl-core"),
-            Err(err) => errors.push(format!("ytdl-core: {err}")),
-        }
-    }
-
-    // Engine 4: Native Rust InnerTube + FFmpeg
-    if !is_stopped(ctx) {
-        emit_engine_switch(ctx, "[Engine 4/4 · Rust Native] Switching to Rust native engine…");
-        if let Ok(mut guard) = log.lock() {
-            guard.last_error = None;
-            guard.failures.clear();
-        }
-        match run_rust_innertube_engine(ctx) {
-            Ok(()) => return Ok("Rust Native"),
-            Err(err) => errors.push(format!("Rust Native: {err}")),
+        match run_fallback_engine(ctx, engine_id, idx + 2, log) {
+            Ok(name) => return Ok(name),
+            Err(err) => errors.push(format!("{engine_id}: {err}")),
         }
     }
 

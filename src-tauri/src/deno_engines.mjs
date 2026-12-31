@@ -56,7 +56,8 @@ function loadNetscapeCookies(cookiesFilePath) {
   if (!cookiesFilePath) return { header: "", list: [] };
   try {
     const text = Deno.readTextFileSync(cookiesFilePath);
-    const pairs = [];
+    const ytMap = new Map();
+    const googleMap = new Map();
     const list = [];
     for (const rawLine of text.split(/\r?\n/)) {
       const line = rawLine.trim();
@@ -66,9 +67,16 @@ function loadNetscapeCookies(cookiesFilePath) {
       const cols = normalized.split("\t");
       if (cols.length < 7) continue;
       const [domain, , path, secureStr, expStr, name, value] = cols;
-      if (!domain.includes("youtube.com") && !domain.includes("google.com")) continue;
+      const bareDomain = domain.replace(/^\./, "").toLowerCase();
+      const isYoutube = bareDomain === "youtube.com" || bareDomain.endsWith(".youtube.com");
+      const isGoogle = bareDomain === "google.com" || bareDomain.endsWith(".google.com");
+      if (!isYoutube && !isGoogle) continue;
       if (!name) continue;
-      pairs.push(`${name}=${value}`);
+      if (isYoutube) {
+        ytMap.set(name, value);
+      } else {
+        googleMap.set(name, value);
+      }
       list.push({
         domain,
         path: path || "/",
@@ -79,6 +87,8 @@ function loadNetscapeCookies(cookiesFilePath) {
         value,
       });
     }
+    const chosen = ytMap.size > 0 ? ytMap : googleMap;
+    const pairs = Array.from(chosen.entries()).map(([k, v]) => `${k}=${v}`);
     return { header: pairs.join("; "), list };
   } catch {
     return { header: "", list: [] };

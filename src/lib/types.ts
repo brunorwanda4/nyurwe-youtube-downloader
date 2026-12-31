@@ -38,6 +38,27 @@ export type MediaInfo = {
   formatSizes: Record<string, number>;
   entries?: PlaylistEntry[];
 };
+export type EngineStatus = {
+  id: string;
+  name: string;
+  rank: number;
+  score: number;
+  successes: number;
+  failures: number;
+  consecutiveFailures: number;
+  avgSpeedBps: number;
+  isPrimary: boolean;
+};
+
+export type CustomPlaylistTrack = {
+  id: string;
+  url: string;
+  title: string;
+  channel: string;
+  duration: number;
+  thumbnail: string;
+};
+
 export type PlaylistRecord = {
   id: string;
   title: string;
@@ -45,6 +66,11 @@ export type PlaylistRecord = {
   detail: string;
   thumbnail: string;
   completedAt: string;
+  isCustom?: boolean;
+  mode?: PlaylistMode;
+  audioFormat?: AudioFormat;
+  quality?: string;
+  tracks?: CustomPlaylistTrack[];
 };
 
 export type PlaylistFile = {

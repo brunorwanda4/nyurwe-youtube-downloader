@@ -1,4 +1,6 @@
 @import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
 @plugin "daisyui";
 
 @theme inline {
@@ -19,6 +21,14 @@
   --color-border: rgba(225, 232, 203, 0.15);
   --color-input: rgba(240, 235, 210, 0.21);
   --color-ring: #d5bd73;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
 }
 @plugin "daisyui/theme" {
   name: "forest-premium";
@@ -64,6 +74,14 @@
   --line: rgba(225, 232, 203, 0.15);
   --glass: rgba(14, 37, 27, 0.68);
   --glass-strong: rgba(10, 29, 21, 0.84);
+  --sidebar: hsl(0 0% 98%);
+  --sidebar-foreground: hsl(240 5.3% 26.1%);
+  --sidebar-primary: hsl(240 5.9% 10%);
+  --sidebar-primary-foreground: hsl(0 0% 98%);
+  --sidebar-accent: hsl(240 4.8% 95.9%);
+  --sidebar-accent-foreground: hsl(240 5.9% 10%);
+  --sidebar-border: hsl(220 13% 91%);
+  --sidebar-ring: hsl(217.2 91.2% 59.8%);
 }
 
 * {
@@ -1464,4 +1482,28 @@ button:focus-visible {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+.dark {
+  --sidebar: hsl(240 5.9% 10%);
+  --sidebar-foreground: hsl(240 4.8% 95.9%);
+  --sidebar-primary: hsl(224.3 76.3% 48%);
+  --sidebar-primary-foreground: hsl(0 0% 100%);
+  --sidebar-accent: hsl(240 3.7% 15.9%);
+  --sidebar-accent-foreground: hsl(240 4.8% 95.9%);
+  --sidebar-border: hsl(240 3.7% 15.9%);
+  --sidebar-ring: hsl(217.2 91.2% 59.8%);
+}
+
+
+:root,
+.dark {
+  --sidebar: rgba(6, 28, 19, 0.88);
+  --sidebar-foreground: #f2eedf;
+  --sidebar-primary: #d5bd73;
+  --sidebar-primary-foreground: #14231a;
+  --sidebar-accent: rgba(192, 188, 131, 0.16);
+  --sidebar-accent-foreground: #f2eedf;
+  --sidebar-border: rgba(225, 232, 203, 0.14);
+  --sidebar-ring: #d5bd73;
 }
