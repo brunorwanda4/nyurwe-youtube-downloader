@@ -3,8 +3,12 @@
   "version": "1.1.0",
   "private": true,
   "scripts": {
-    "dev": "bun next dev -p 3119",
-    "build": "bun next build",
+    "dev": "cargo run --manifest-path native/Cargo.toml -p forest-gpui",
+    "build": "cargo build --manifest-path native/Cargo.toml -p forest-gpui --release",
+    "check": "cargo check --manifest-path native/Cargo.toml --workspace",
+    "test": "cargo test --manifest-path native/Cargo.toml --workspace",
+    "web:dev": "bun next dev -p 3119",
+    "web:build": "bun next build",
     "app": "tauri dev",
     "app:build": "tauri build"
   },
