@@ -22,7 +22,9 @@ pub fn render_downloads(
 ) -> impl IntoElement {
     let query = search_input.read(cx).value().to_string();
     let active_count = view.model.active_download_count();
+    let paused_count = view.model.paused_download_count();
     let queued_count = view.model.queued_download_count();
+    let resumable_count = view.model.resumable_download_count();
     let done_count = view.model.done_download_count();
     let total_count = view.model.jobs.len();
     let concurrency = view.model.concurrency;
@@ -168,19 +170,38 @@ pub fn render_downloads(
                                     }))
                             })),
                     )
-                    .when(active_count > 0, |d| {
-                        d.child(
-                            Button::new("pause-all-btn")
-                                .label("Pause all")
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Xs)
-                                .icon_start(AppIcon::Pause)
-                                .theme(theme)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pause_all_downloads(cx);
-                                })),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(resumable_count > 0 && (paused_count > 0 || active_count == 0), |d| {
+                                d.child(
+                                    Button::new("resume-all-btn")
+                                        .label(format!("Resume all ({resumable_count})"))
+                                        .variant(ButtonVariant::Default)
+                                        .size(ButtonSize::Xs)
+                                        .icon_start(AppIcon::Play)
+                                        .theme(theme)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.resume_all_downloads(cx);
+                                        })),
+                                )
+                            })
+                            .when(active_count > 0, |d| {
+                                d.child(
+                                    Button::new("pause-all-btn")
+                                        .label("Pause all")
+                                        .variant(ButtonVariant::Ghost)
+                                        .size(ButtonSize::Xs)
+                                        .icon_start(AppIcon::Pause)
+                                        .theme(theme)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.pause_all_downloads(cx);
+                                        })),
+                                )
+                            }),
+                    ),
             )
         })
         // Job list or empty state (cap visible render to 60 at a time for instant 120fps scrolling!)

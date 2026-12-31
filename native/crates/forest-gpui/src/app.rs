@@ -237,6 +237,7 @@ impl ForestRootView {
                 }
                 self.model.engine_stats = self.model.core.engine_stats();
                 self.pump_queue();
+                self.model.save_queue_to_disk();
             }
             DownloadEvent::Paused { job_id } => {
                 if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
@@ -244,6 +245,7 @@ impl ForestRootView {
                     job.speed_bps = None;
                 }
                 self.pump_queue();
+                self.model.save_queue_to_disk();
             }
             DownloadEvent::Cancelled { job_id } => {
                 if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
@@ -251,6 +253,7 @@ impl ForestRootView {
                     job.speed_bps = None;
                 }
                 self.pump_queue();
+                self.model.save_queue_to_disk();
             }
             DownloadEvent::Failed { job_id, error } => {
                 if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == job_id) {
@@ -260,6 +263,7 @@ impl ForestRootView {
                 }
                 self.model.engine_stats = self.model.core.engine_stats();
                 self.pump_queue();
+                self.model.save_queue_to_disk();
             }
         }
     }
@@ -315,6 +319,7 @@ impl ForestRootView {
             );
         }
         self.pump_queue();
+        self.model.save_queue_to_disk();
         self.model.route = AppRoute::Downloads;
         cx.notify();
     }
@@ -457,6 +462,20 @@ impl ForestRootView {
         for id in running_ids {
             self.model.core.pause_job(&id);
         }
+        self.model.save_queue_to_disk();
+        cx.notify();
+    }
+
+    pub fn resume_all_downloads(&mut self, cx: &mut Context<Self>) {
+        for job in &mut self.model.jobs {
+            if job.status == JobStatus::Paused {
+                job.status = JobStatus::Queued;
+                job.error = None;
+                job.status_text = "Queued".into();
+            }
+        }
+        self.pump_queue();
+        self.model.save_queue_to_disk();
         cx.notify();
     }
 
@@ -650,6 +669,7 @@ impl ForestRootView {
             queued += 1;
         }
         self.pump_queue();
+        self.model.save_queue_to_disk();
 
         if queued == 0 {
             self.model.notice = Some((
@@ -714,6 +734,7 @@ impl ForestRootView {
                 self.model.jobs.retain(|j| j.id != job_id);
             }
         }
+        self.model.save_queue_to_disk();
         cx.notify();
     }
 }

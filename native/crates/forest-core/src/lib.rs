@@ -16,7 +16,7 @@ use crate::engine::{
 };
 use crate::models::{
     AppSettings, CustomPlaylist, DownloadEvent, DownloadRequest, EngineMetric, EngineStatus,
-    HistoryItem, MediaInfo, PlaylistTrack, extract_video_id, now_ms,
+    HistoryItem, JobStatus, MediaInfo, PersistedJob, PlaylistTrack, extract_video_id, now_ms,
 };
 use crate::playlists::deduplicate_tracks;
 
@@ -256,6 +256,31 @@ impl ForestCore {
         if let Ok(mut guard) = self.history.lock() {
             guard.clear();
             let _ = fs::write(self.data_dir.join("history.json"), "[]");
+        }
+    }
+
+    /// Loads the saved download queue from disk. Any job that was actively running
+    /// when the app closed is restored as `Paused` so the user can resume cleanly.
+    pub fn load_queue(&self) -> Vec<PersistedJob> {
+        let path = self.data_dir.join("queue.json");
+        let mut jobs: Vec<PersistedJob> = fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        for job in &mut jobs {
+            if job.status == JobStatus::Running {
+                job.status = JobStatus::Paused;
+                job.status_text = "Paused when app closed — click Resume to continue".into();
+            }
+        }
+        jobs
+    }
+
+    pub fn save_queue(&self, jobs: &[PersistedJob]) {
+        let capped = if jobs.len() > 600 { &jobs[..600] } else { jobs };
+        if let Ok(json) = serde_json::to_string(capped) {
+            let _ = fs::write(self.data_dir.join("queue.json"), json);
         }
     }
 

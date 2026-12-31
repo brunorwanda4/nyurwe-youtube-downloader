@@ -2,7 +2,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use forest_core::ForestCore;
 use forest_core::models::{
-    CustomPlaylist, DownloadEvent, DownloadRequest, EngineStatus, HistoryItem, JobStatus, MediaInfo,
+    CustomPlaylist, DownloadEvent, DownloadRequest, EngineStatus, HistoryItem, JobStatus,
+    MediaInfo, PersistedJob,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,50 @@ pub struct UiJob {
     pub eta_secs: Option<u64>,
     pub error: Option<String>,
     pub request: DownloadRequest,
+}
+
+impl UiJob {
+    pub fn from_persisted(p: PersistedJob) -> Self {
+        Self {
+            seq: p.seq,
+            id: p.id,
+            title: p.title,
+            detail: p.detail,
+            url: p.url,
+            thumbnail_path: p.thumbnail_path,
+            folder: p.folder,
+            status: p.status,
+            percent: p.percent,
+            status_text: p.status_text,
+            engine: p.engine,
+            downloaded_bytes: p.downloaded_bytes,
+            total_bytes: p.total_bytes,
+            speed_bps: None,
+            eta_secs: None,
+            error: p.error,
+            request: p.request,
+        }
+    }
+
+    pub fn to_persisted(&self) -> PersistedJob {
+        PersistedJob {
+            seq: self.seq,
+            id: self.id.clone(),
+            title: self.title.clone(),
+            detail: self.detail.clone(),
+            url: self.url.clone(),
+            thumbnail_path: self.thumbnail_path.clone(),
+            folder: self.folder.clone(),
+            status: self.status.clone(),
+            percent: self.percent,
+            status_text: self.status_text.clone(),
+            engine: self.engine.clone(),
+            downloaded_bytes: self.downloaded_bytes,
+            total_bytes: self.total_bytes,
+            error: self.error.clone(),
+            request: self.request.clone(),
+        }
+    }
 }
 
 pub enum CoreMessage {
@@ -87,6 +132,17 @@ impl AppModel {
         let playlists = core.playlists();
         let history = core.history();
         let engine_stats = core.engine_stats();
+        let restored_jobs: Vec<UiJob> = core
+            .load_queue()
+            .into_iter()
+            .map(UiJob::from_persisted)
+            .collect();
+        let next_seq = restored_jobs
+            .iter()
+            .map(|j| j.seq)
+            .max()
+            .unwrap_or(0)
+            + 1;
         let (tx, rx) = mpsc::channel();
         Self {
             core,
@@ -102,10 +158,10 @@ impl AppModel {
             inspecting: false,
             media: None,
             notice: None,
-            jobs: Vec::new(),
+            jobs: restored_jobs,
             concurrency,
             downloads_filter: DownloadsFilter::All,
-            next_seq: 1,
+            next_seq,
             playlists,
             selected_playlist_id: None,
             combine_selected: Vec::new(),
@@ -128,6 +184,25 @@ impl AppModel {
             .iter()
             .filter(|j| j.status == JobStatus::Queued)
             .count()
+    }
+
+    pub fn paused_download_count(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Paused)
+            .count()
+    }
+
+    pub fn resumable_download_count(&self) -> usize {
+        self.jobs
+            .iter()
+            .filter(|j| matches!(j.status, JobStatus::Paused | JobStatus::Queued))
+            .count()
+    }
+
+    pub fn save_queue_to_disk(&self) {
+        let persisted: Vec<PersistedJob> = self.jobs.iter().map(UiJob::to_persisted).collect();
+        self.core.save_queue(&persisted);
     }
 
     pub fn done_download_count(&self) -> usize {

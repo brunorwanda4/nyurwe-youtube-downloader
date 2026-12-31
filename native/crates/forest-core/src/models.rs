@@ -137,22 +137,66 @@ fn default_concurrency() -> usize {
     3
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DownloadRequest {
     pub job_id: String,
     pub url: String,
     pub title: String,
     pub mode: String,         // "audio" | "video"
     pub quality: String,      // "best" | "2160" | "1440" | "1080" | "720" | "480" | "360" | "240" | "320" ...
+    #[serde(default = "default_mp4")]
     pub video_format: String, // "mp4" | "mkv" | "webm"
+    #[serde(default = "default_mp3")]
     pub audio_format: String, // "mp3" | "m4a" | "opus" | "flac" | "wav"
+    #[serde(default)]
     pub embed_subtitles: bool,
+    #[serde(default = "default_true")]
     pub embed_thumbnail: bool,
+    #[serde(default = "default_true")]
     pub embed_metadata: bool,
+    #[serde(default)]
     pub sponsorblock: bool,
     pub folder: String,
+    #[serde(default)]
     pub playlist_title: Option<String>,
+    #[serde(default)]
     pub item_index: Option<u32>,
+}
+
+fn default_mp4() -> String {
+    "mp4".into()
+}
+fn default_mp3() -> String {
+    "mp3".into()
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedJob {
+    pub seq: usize,
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+    pub url: String,
+    #[serde(default)]
+    pub thumbnail_path: Option<String>,
+    pub folder: String,
+    pub status: JobStatus,
+    pub percent: f64,
+    pub status_text: String,
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub downloaded_bytes: Option<u64>,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub request: DownloadRequest,
 }
 
 #[derive(Clone, Debug)]
