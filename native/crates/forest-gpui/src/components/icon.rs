@@ -31,6 +31,8 @@ pub enum AppIcon {
     Zap,
     Layers,
     Refresh,
+    ChevronDown,
+    ChevronUp,
 }
 
 impl AppIcon {
@@ -62,6 +64,8 @@ impl AppIcon {
             AppIcon::Zap => "lightning-charge",
             AppIcon::Layers => "layers",
             AppIcon::Refresh => "arrow-clockwise",
+            AppIcon::ChevronDown => "chevron-down",
+            AppIcon::ChevronUp => "chevron-up",
         }
     }
 

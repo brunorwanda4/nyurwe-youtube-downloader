@@ -94,6 +94,43 @@ impl ForestRootView {
             });
         }
 
+        // Hydrate per-track thumbnails for restored queue jobs (fixing any shared cover bug).
+        let mut missing_job_thumbs: Vec<(String, String)> = Vec::new();
+        for job in &mut model.jobs {
+            let vid = extract_video_id(&job.url);
+            if vid.is_empty() {
+                continue;
+            }
+            let expected_suffix = format!("{vid}.jpg");
+            let has_own = job
+                .thumbnail_path
+                .as_deref()
+                .is_some_and(|p| p.ends_with(&expected_suffix));
+            if !has_own {
+                if let Some(cached) = model.core.cached_thumbnail_path(&vid) {
+                    job.thumbnail_path = Some(cached);
+                } else {
+                    job.thumbnail_path = None;
+                    missing_job_thumbs.push((job.id.clone(), vid));
+                }
+            }
+        }
+        if !missing_job_thumbs.is_empty() {
+            let core_bg = model.core.clone();
+            let tx_bg = model.tx.clone();
+            std::thread::spawn(move || {
+                let mut resolved = Vec::new();
+                for (id, vid) in missing_job_thumbs.into_iter().take(40) {
+                    if let Some(path) = core_bg.cache_thumbnail(&vid, "") {
+                        resolved.push((id, path));
+                    }
+                }
+                if !resolved.is_empty() {
+                    let _ = tx_bg.send(CoreMessage::JobThumbnailsUpdated(resolved));
+                }
+            });
+        }
+
         Self {
             model,
             theme: SemanticTheme::forest_dark(),
@@ -145,6 +182,13 @@ impl ForestRootView {
                     for (id, path) in pairs {
                         if let Some(item) = self.model.history.iter_mut().find(|h| h.id == id) {
                             item.thumbnail_path = Some(path);
+                        }
+                    }
+                }
+                CoreMessage::JobThumbnailsUpdated(pairs) => {
+                    for (id, path) in pairs {
+                        if let Some(job) = self.model.jobs.iter_mut().find(|j| j.id == id) {
+                            job.thumbnail_path = Some(path);
                         }
                     }
                 }
@@ -298,15 +342,40 @@ impl ForestRootView {
             .unwrap_or_else(|| ".".into());
 
         if media.is_playlist && !media.entries.is_empty() {
+            let mut to_fetch_thumbs: Vec<(String, String)> = Vec::new();
             for (idx, entry) in media.entries.iter().enumerate() {
-                self.enqueue_single_download(
+                let own_thumb = self.model.core.cached_thumbnail_path(&entry.id);
+                let job_id = self.enqueue_single_download(
                     entry.title.clone(),
                     entry.url.clone(),
-                    media.thumbnail_path.clone(),
+                    own_thumb.clone(),
                     folder.clone(),
                     Some(media.title.clone()),
                     Some((idx + 1) as u32),
                 );
+                if own_thumb.is_none() && !entry.id.is_empty() && to_fetch_thumbs.len() < 40 {
+                    to_fetch_thumbs.push((job_id, entry.id.clone()));
+                }
+            }
+            if !to_fetch_thumbs.is_empty() {
+                let core_bg = self.model.core.clone();
+                let tx_bg = self.model.tx.clone();
+                std::thread::spawn(move || {
+                    let mut batch = Vec::new();
+                    for (jid, vid) in to_fetch_thumbs {
+                        if let Some(path) = core_bg.cache_thumbnail(&vid, "") {
+                            batch.push((jid, path));
+                            if batch.len() >= 6 {
+                                let _ = tx_bg.send(CoreMessage::JobThumbnailsUpdated(
+                                    std::mem::take(&mut batch),
+                                ));
+                            }
+                        }
+                    }
+                    if !batch.is_empty() {
+                        let _ = tx_bg.send(CoreMessage::JobThumbnailsUpdated(batch));
+                    }
+                });
             }
         } else {
             self.enqueue_single_download(
@@ -332,7 +401,7 @@ impl ForestRootView {
         folder: String,
         playlist_title: Option<String>,
         item_index: Option<u32>,
-    ) {
+    ) -> String {
         let seq = self.model.next_seq;
         self.model.next_seq += 1;
         let job_id = format!("job-{}-{}", now_ms(), seq);
@@ -375,6 +444,7 @@ impl ForestRootView {
             item_index,
         };
 
+        let returned_id = job_id.clone();
         self.model.jobs.push(UiJob {
             seq,
             id: job_id,
@@ -394,6 +464,7 @@ impl ForestRootView {
             error: None,
             request,
         });
+        returned_id
     }
 
     fn launch_job_by_id(&mut self, job_id: &str) {
@@ -405,7 +476,20 @@ impl ForestRootView {
         job.status_text = "Starting…".into();
         job.error = None;
         job.engine = Some(primary_engine);
+        let need_thumb = job.thumbnail_path.is_none();
+        let vid = extract_video_id(&job.url);
+        let jid_bg = job.id.clone();
         let req = job.request.clone();
+
+        if need_thumb && !vid.is_empty() {
+            let core_bg = self.model.core.clone();
+            let tx_bg = self.model.tx.clone();
+            std::thread::spawn(move || {
+                if let Some(path) = core_bg.cache_thumbnail(&vid, "") {
+                    let _ = tx_bg.send(CoreMessage::JobThumbnailsUpdated(vec![(jid_bg, path)]));
+                }
+            });
+        }
 
         let tx = self.model.tx.clone();
         let cb: Arc<dyn Fn(DownloadEvent) + Send + Sync> = Arc::new(move |ev| {

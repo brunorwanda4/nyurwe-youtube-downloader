@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use crate::common::{Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Progress};
-use crate::components::icon::AppIcon;
+use crate::components::icon::{AppIcon, IconSize, IconTone, app_icon};
 use crate::state::UiJob;
 use crate::theme::{FONT_FAMILY, SemanticTheme};
 
@@ -124,14 +124,32 @@ pub fn render_job_card(
                 .items_start()
                 .justify_between()
                 .gap(px(12.0))
-                .when_some(job.thumbnail_path.clone(), |d, path| {
-                    d.child(
-                        gpui_kit::img(PathBuf::from(path))
-                            .w(px(84.0))
-                            .h(px(48.0))
-                            .rounded(px(8.0))
-                            .flex_shrink_0(),
-                    )
+                .child(if let Some(path) = job.thumbnail_path.clone() {
+                    gpui_kit::img(PathBuf::from(path))
+                        .w(px(84.0))
+                        .h(px(48.0))
+                        .rounded(px(8.0))
+                        .flex_shrink_0()
+                        .into_any_element()
+                } else {
+                    div()
+                        .w(px(84.0))
+                        .h(px(48.0))
+                        .rounded(px(8.0))
+                        .bg(theme.bg_canvas.opacity(0.65))
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .child(app_icon(
+                            AppIcon::Play,
+                            IconSize::Sm,
+                            IconTone::Muted,
+                            theme,
+                        ))
+                        .into_any_element()
                 })
                 .child(
                     div()

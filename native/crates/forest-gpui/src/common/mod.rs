@@ -1,6 +1,7 @@
 //! Reusable UI primitives copied from Familion's GPUI common library.
 #![allow(unused_imports, dead_code)]
 
+pub mod accordion;
 pub mod alert;
 pub mod badge;
 pub mod button;
@@ -17,6 +18,7 @@ pub mod spinner;
 pub mod tabs;
 pub mod utils;
 
+pub use accordion::{Accordion, AccordionContent, AccordionItem, AccordionMode, AccordionTrigger};
 pub use alert::{Alert, AlertDescription, AlertTitle, AlertVariant};
 pub use badge::{Badge, BadgeVariant};
 pub use button::{Button, ButtonSize, ButtonVariant};

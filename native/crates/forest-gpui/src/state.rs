@@ -96,6 +96,7 @@ pub enum CoreMessage {
         result: Result<(usize, usize, usize, String), String>,
     },
     HistoryThumbnailsUpdated(Vec<(String, String)>),
+    JobThumbnailsUpdated(Vec<(String, String)>),
 }
 
 pub struct AppModel {
