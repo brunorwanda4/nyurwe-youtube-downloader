@@ -35,11 +35,15 @@ pub struct ForestCore {
     relax_ssl: Arc<AtomicBool>,
 }
 
+pub fn default_data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("com.brunorwanda.ytgrab")
+}
+
 impl ForestCore {
     pub fn open_default() -> Self {
-        let data_dir = dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("com.brunorwanda.ytgrab");
+        let data_dir = default_data_dir();
         let _ = fs::create_dir_all(&data_dir);
 
         let settings_path = data_dir.join("settings.json");

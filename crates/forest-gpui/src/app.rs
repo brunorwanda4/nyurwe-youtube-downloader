@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use forest_core::models::{
@@ -8,7 +8,7 @@ use forest_core::models::{
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, ScrollHandle, Styled,
-    Subscription, Window, div, px,
+    Subscription, Task, Window, div, px,
 };
 
 use crate::common::scroll_area::ScrollbarMode;
@@ -23,6 +23,7 @@ use crate::screens::{
 };
 use crate::state::{AppModel, AppRoute, CoreMessage, UiJob};
 use crate::theme::SemanticTheme;
+use crate::window_state::{self, SavedWindowState};
 
 pub struct ForestRootView {
     pub model: AppModel,
@@ -36,6 +37,8 @@ pub struct ForestRootView {
     pub add_to_playlist_input: Entity<InputState>,
     pub last_inspected_url: String,
     pub inspect_seq: u64,
+    shared_window_state: Option<Arc<Mutex<SavedWindowState>>>,
+    _window_state_save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -57,7 +60,11 @@ fn is_youtube_link(raw: &str) -> bool {
 }
 
 impl ForestRootView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        shared_window_state: Option<Arc<Mutex<SavedWindowState>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let url_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Paste a YouTube video, song, or playlist link…")
@@ -195,7 +202,13 @@ impl ForestRootView {
             }
         });
 
-        let sidebar_state = cx.new(|_| SidebarContextState::new(true));
+        let initial_viewport_w = f32::from(window.viewport_size().width);
+        let initial_sidebar_open = window_state::should_auto_expand_sidebar(initial_viewport_w);
+        let sidebar_state = cx.new(|_| SidebarContextState::new(initial_sidebar_open));
+
+        let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+            this.record_window_bounds(window, cx);
+        });
 
         let weak_self = cx.weak_entity();
         let key_sub = cx.intercept_keystrokes(move |event, _window, cx| {
@@ -235,7 +248,7 @@ impl ForestRootView {
             }
         });
 
-        Self {
+        let mut view = Self {
             model,
             theme: SemanticTheme::forest_dark(),
             sidebar_state,
@@ -247,7 +260,39 @@ impl ForestRootView {
             add_to_playlist_input,
             last_inspected_url: String::new(),
             inspect_seq: 0,
-            _subscriptions: vec![url_sub, key_sub],
+            shared_window_state,
+            _window_state_save_task: None,
+            _subscriptions: vec![url_sub, key_sub, bounds_sub],
+        };
+        view.record_window_bounds(window, cx);
+        view
+    }
+
+    fn record_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(ref shared) = self.shared_window_state else {
+            return;
+        };
+        let bounds = window.bounds();
+        let is_maximized = window.is_maximized();
+        let is_fullscreen = window.is_fullscreen();
+
+        let changed = shared
+            .lock()
+            .map(|mut locked| locked.update_from_bounds(bounds, is_maximized, is_fullscreen))
+            .unwrap_or(false);
+
+        if changed {
+            let state_arc = Arc::clone(shared);
+            self._window_state_save_task = Some(cx.spawn(async move |_, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(
+                        window_state::WINDOW_STATE_SAVE_DEBOUNCE_MS,
+                    ))
+                    .await;
+                if let Ok(snapshot) = state_arc.lock().map(|s| s.clone()) {
+                    let _ = window_state::save_window_state(&snapshot);
+                }
+            }));
         }
     }
 
