@@ -9,6 +9,7 @@ use crate::common::sidebar::{
     SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuBadge,
     SidebarMenuButton, SidebarMenuItem, SidebarSeparator, SidebarTrigger,
 };
+use crate::common::tooltip::{Tooltip, TooltipSide};
 use crate::components::icon::{AppIcon, IconSize, IconTone, app_icon};
 use crate::state::AppRoute;
 use crate::theme::{FONT_FAMILY, SemanticTheme};
@@ -29,23 +30,23 @@ pub fn render_sidebar(
 ) -> impl IntoElement {
     let collapsed = !props.state.read(cx).open;
     let nav_items: [(AppRoute, &str, &str, AppIcon, Option<usize>); 5] = [
-        (AppRoute::Home, "Home", "^1", AppIcon::Home, None),
+        (AppRoute::Home, "Home", "Ctrl+1", AppIcon::Home, None),
         (
             AppRoute::Downloads,
             "Downloads",
-            "^2",
+            "Ctrl+2",
             AppIcon::Download,
             (props.active_downloads > 0).then_some(props.active_downloads),
         ),
-        (AppRoute::History, "History", "^3", AppIcon::History, None),
+        (AppRoute::History, "History", "Ctrl+3", AppIcon::History, None),
         (
             AppRoute::Playlists,
             "Playlists",
-            "^4",
+            "Ctrl+4",
             AppIcon::Playlist,
             (props.playlist_count > 0).then_some(props.playlist_count),
         ),
-        (AppRoute::Settings, "Settings", "^5", AppIcon::Settings, None),
+        (AppRoute::Settings, "Settings", "Ctrl+5", AppIcon::Settings, None),
     ];
 
     Sidebar::new("forest-nav-sidebar")
@@ -99,9 +100,15 @@ pub fn render_sidebar(
                     )
                     .when(!collapsed, |d| {
                         d.child(
-                            SidebarTrigger::new("sidebar-collapse-btn")
-                                .state(&props.state)
-                                .theme(theme),
+                            Tooltip::new("sidebar-collapse-tip", "Collapse sidebar")
+                                .shortcut("Ctrl+B")
+                                .side(TooltipSide::Right)
+                                .theme(theme)
+                                .child(
+                                    SidebarTrigger::new("sidebar-collapse-btn")
+                                        .state(&props.state)
+                                        .theme(theme),
+                                ),
                         )
                     }),
             ),
@@ -118,28 +125,33 @@ pub fn render_sidebar(
                             nav_items.into_iter().map(|(route, label, shortcut, icon, count)| {
                                 let is_active = props.active == route;
                                 let on_select = on_select.clone();
-                                let badge_text = count
-                                    .map(|n| format!("{n}  {shortcut}"))
-                                    .unwrap_or_else(|| shortcut.to_string());
                                 let mut btn = SidebarMenuButton::new(("nav-item", route as usize))
                                     .icon(icon)
                                     .label(label)
-                                    .tooltip(format!("{label} ({shortcut})"))
                                     .active(is_active)
                                     .icon_collapsed(collapsed)
-                                    .has_action(!collapsed)
+                                    .has_action(count.is_some() && !collapsed)
                                     .theme(theme)
                                     .on_click(move |ev, win, cx| on_select(route, ev, win, cx));
                                 if is_active {
                                     btn = btn.bg(theme.primary.opacity(0.16));
                                 }
-                                SidebarMenuItem::new()
-                                    .child(btn)
-                                    .when(!collapsed, |item| {
-                                        item.child(
-                                            SidebarMenuBadge::new(badge_text).theme(theme),
-                                        )
-                                    })
+                                Tooltip::new(("nav-tip", route as usize), label)
+                                    .shortcut(shortcut)
+                                    .side(TooltipSide::Right)
+                                    .theme(theme)
+                                    .w_full()
+                                    .child(
+                                        SidebarMenuItem::new()
+                                            .w_full()
+                                            .child(btn)
+                                            .when_some(count.filter(|_| !collapsed), |item, n| {
+                                                item.child(
+                                                    SidebarMenuBadge::new(n.to_string())
+                                                        .theme(theme),
+                                                )
+                                            }),
+                                    )
                             }),
                         )),
                     ),
@@ -152,9 +164,15 @@ pub fn render_sidebar(
                     .flex()
                     .justify_center()
                     .child(
-                        SidebarTrigger::new("sidebar-expand-btn")
-                            .state(&props.state)
-                            .theme(theme),
+                        Tooltip::new("sidebar-expand-tip", "Expand sidebar")
+                            .shortcut("Ctrl+B")
+                            .side(TooltipSide::Right)
+                            .theme(theme)
+                            .child(
+                                SidebarTrigger::new("sidebar-expand-btn")
+                                    .state(&props.state)
+                                    .theme(theme),
+                            ),
                     )
                     .into_any_element()
             } else {
@@ -184,7 +202,7 @@ pub fn render_sidebar(
                         div()
                             .text_size(px(10.5))
                             .text_color(theme.text_muted)
-                            .child("Ctrl+1–5 · Ctrl+B"),
+                            .child("Private & local · 120fps GPUI"),
                     )
                     .into_any_element()
             }),
