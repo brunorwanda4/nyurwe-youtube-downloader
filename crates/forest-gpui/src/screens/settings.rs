@@ -7,11 +7,18 @@ use crate::common::{
     Alert, AlertDescription, AlertVariant, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant,
     Card, CardContent, CardDescription, CardHeader, CardTitle,
 };
+use crate::components::footer::{AUTHOR_GITHUB_URL, AUTHOR_NAME};
 use crate::components::icon::{AppIcon, IconSize, IconTone, app_icon};
 use crate::theme::{FONT_FAMILY, SemanticTheme};
 
 const YOUTUBE_LOGIN_URL: &str =
     "https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com/";
+const CONTACT_WHATSAPP_DISPLAY: &str = "+250781419525";
+const CONTACT_WHATSAPP_URL: &str = "https://wa.me/250781419525";
+const CONTACT_PHONE_DISPLAY: &str = "+250781419525";
+const CONTACT_PHONE_URL: &str = "tel:+250781419525";
+const CONTACT_INSTAGRAM_DISPLAY: &str = "@bruno_rwanda";
+const CONTACT_INSTAGRAM_URL: &str = "https://instagram.com/bruno_rwanda";
 
 pub fn render_settings(
     view: &ForestRootView,
@@ -334,6 +341,119 @@ pub fn render_settings(
                                                 }))
                                         }),
                                     ),
+                            ),
+                    ),
+                ),
+        )
+        // Developer & Contact card
+        .child(
+            Card::new()
+                .sm()
+                .theme(theme)
+                .child(
+                    CardHeader::new()
+                        .child(CardTitle::new(format!("Developer & Contact · {AUTHOR_NAME}")).theme(theme))
+                        .child(
+                            CardDescription::new(
+                                "Built by Bruno Rwanda. Reach out for feedback, bug reports, or collaboration.",
+                            )
+                            .theme(theme),
+                        ),
+                )
+                .child(
+                    CardContent::new().child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .children(
+                                [
+                                    (
+                                        "contact-whatsapp",
+                                        AppIcon::Whatsapp,
+                                        IconTone::Success,
+                                        "WhatsApp",
+                                        CONTACT_WHATSAPP_DISPLAY,
+                                        "Chat",
+                                        CONTACT_WHATSAPP_URL,
+                                    ),
+                                    (
+                                        "contact-phone",
+                                        AppIcon::Phone,
+                                        IconTone::Brand,
+                                        "Phone",
+                                        CONTACT_PHONE_DISPLAY,
+                                        "Call",
+                                        CONTACT_PHONE_URL,
+                                    ),
+                                    (
+                                        "contact-instagram",
+                                        AppIcon::Instagram,
+                                        IconTone::Warning,
+                                        "Instagram",
+                                        CONTACT_INSTAGRAM_DISPLAY,
+                                        "Open",
+                                        CONTACT_INSTAGRAM_URL,
+                                    ),
+                                    (
+                                        "contact-github",
+                                        AppIcon::Github,
+                                        IconTone::Primary,
+                                        "GitHub",
+                                        AUTHOR_GITHUB_URL,
+                                        "Open",
+                                        AUTHOR_GITHUB_URL,
+                                    ),
+                                ]
+                                .into_iter()
+                                .map(|(id, icon, tone, label, value, action_label, url)| {
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(10.0))
+                                        .rounded(px(8.0))
+                                        .bg(theme.bg_canvas.opacity(0.65))
+                                        .border_1()
+                                        .border_color(theme.border_subtle)
+                                        .px(px(12.0))
+                                        .py(px(8.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(10.0))
+                                                .min_w_0()
+                                                .child(app_icon(icon, IconSize::Sm, tone, theme))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(theme.text_muted)
+                                                        .child(label),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(theme.text_primary)
+                                                        .truncate()
+                                                        .child(value),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new(id)
+                                                .label(action_label)
+                                                .variant(ButtonVariant::Outline)
+                                                .size(ButtonSize::Xs)
+                                                .icon_end(AppIcon::ExternalLink)
+                                                .theme(theme)
+                                                .on_click(move |_, _, _| {
+                                                    let _ = open::that(url);
+                                                }),
+                                        )
+                                }),
                             ),
                     ),
                 ),

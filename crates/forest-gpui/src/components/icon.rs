@@ -36,6 +36,11 @@ pub enum AppIcon {
     PanelLeft,
     Key,
     Login,
+    Github,
+    Whatsapp,
+    Phone,
+    Instagram,
+    ExternalLink,
 }
 
 impl AppIcon {
@@ -72,6 +77,11 @@ impl AppIcon {
             AppIcon::PanelLeft => "layout-sidebar",
             AppIcon::Key => "key",
             AppIcon::Login => "box-arrow-in-right",
+            AppIcon::Github => "github",
+            AppIcon::Whatsapp => "whatsapp",
+            AppIcon::Phone => "telephone",
+            AppIcon::Instagram => "instagram",
+            AppIcon::ExternalLink => "box-arrow-up-right",
         }
     }
 
@@ -212,6 +222,16 @@ mod tests {
             AppIcon::Zap,
             AppIcon::Layers,
             AppIcon::Refresh,
+            AppIcon::ChevronDown,
+            AppIcon::ChevronUp,
+            AppIcon::PanelLeft,
+            AppIcon::Key,
+            AppIcon::Login,
+            AppIcon::Github,
+            AppIcon::Whatsapp,
+            AppIcon::Phone,
+            AppIcon::Instagram,
+            AppIcon::ExternalLink,
         ];
         for icon in all {
             assert!(

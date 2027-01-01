@@ -14,6 +14,7 @@ use gpui_kit::{
 use crate::common::scroll_area::ScrollbarMode;
 use crate::common::sidebar::{SidebarContextState, SidebarInset, SidebarProvider};
 use crate::common::{InputState, ScrollArea};
+use crate::components::footer::render_footer;
 use crate::components::job_card::JobAction;
 use crate::components::sidebar::{SidebarProps, render_sidebar};
 use crate::screens::{
@@ -1094,6 +1095,8 @@ impl Render for ForestRootView {
                     .theme(&theme)
                     .bg(theme.bg_canvas)
                     .h_full()
+                    .flex()
+                    .flex_col()
                     .child(
                         ScrollArea::new("main-scroll")
                             .vertical()
@@ -1101,10 +1104,11 @@ impl Render for ForestRootView {
                             .scrollbar_mode(ScrollbarMode::Always)
                             .theme(&theme)
                             .flex_1()
+                            .min_h_0()
                             .min_w_0()
-                            .h_full()
                             .child(div().w_full().p(px(28.0)).child(content)),
-                    ),
+                    )
+                    .child(render_footer(&theme)),
             )
     }
 }
